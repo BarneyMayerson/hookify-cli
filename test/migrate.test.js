@@ -272,9 +272,9 @@ describe('detectPackageManager', () => {
 describe('installCommand', () => {
   test('maps each package manager to its dev-dependency install command', () => {
     const pkgs = ['oxlint', 'oxfmt'];
-    assert.deepEqual(installCommand('npm', pkgs), ['npm', ['install', '-D', 'oxlint', 'oxfmt']]);
-    assert.deepEqual(installCommand('pnpm', pkgs), ['pnpm', ['add', '-D', 'oxlint', 'oxfmt']]);
-    assert.deepEqual(installCommand('yarn', pkgs), ['yarn', ['add', '-D', 'oxlint', 'oxfmt']]);
+    assert.deepEqual(installCommand('npm', pkgs), ['npm', ['install', '-D', '--no-fund', '--no-audit', 'oxlint', 'oxfmt']]);
+    assert.deepEqual(installCommand('pnpm', pkgs), ['pnpm', ['add', '-D', '--ignore-scripts', 'oxlint', 'oxfmt']]);
+    assert.deepEqual(installCommand('yarn', pkgs), ['yarn', ['add', '-D', '--silent', 'oxlint', 'oxfmt']]);
     assert.deepEqual(installCommand('bun', pkgs), ['bun', ['add', '-d', 'oxlint', 'oxfmt']]);
   });
 });
@@ -287,7 +287,7 @@ describe('installOxcPackages', () => {
     const result = installOxcPackages(dir, exec);
 
     assert.deepEqual(result, { installed: ['oxlint', 'oxfmt'], manager: 'npm' });
-    assert.deepEqual(exec.calls, [['npm', 'install', '-D', 'oxlint', 'oxfmt']]);
+    assert.deepEqual(exec.calls, [['npm', 'install', '-D', '--no-fund', '--no-audit', 'oxlint', 'oxfmt']]);
   });
 
   test('only installs what is missing, so existing versions are not bumped', () => {
@@ -297,7 +297,7 @@ describe('installOxcPackages', () => {
     const result = installOxcPackages(dir, exec);
 
     assert.deepEqual(result.installed, ['oxfmt']);
-    assert.deepEqual(exec.calls, [['npm', 'install', '-D', 'oxfmt']]);
+    assert.deepEqual(exec.calls, [['npm', 'install', '-D', '--no-fund', '--no-audit', 'oxfmt']]);
   });
 
   test('does nothing when both are already declared', () => {

@@ -1,219 +1,484 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 
-import { detectPackageManager, PRETTIER_CONFIG_FILES } from './migrate.js';
+import { detectPackageManager, PRETTIER_CONFIG_FILES, readPackageJson } from './migrate.js';
+import { HOOKIFY_MARKER } from './hooks.js';
 
-const ESLINT_CONFIG_CANDIDATES = [
+/**
+ * `hookify analyze` — read-only. It looks at what is in the repository and
+ * says what it sees, with the evidence. No network, no writes, no installs.
+ *
+ * Three stages, kept apart so each can be tested on its own:
+ *   collectFacts()  touches the disk / git
+ *   evaluate()      pure: facts in, findings out
+ *   renderReport()  pure: findings in, lines of text out
+ */
+
+const useColor = process.stdout.isTTY;
+
+const COLORS = {
+  warn: '\x1b[33m', // ellow
+  info: '\x1b[36m', // blue
+  reset: '\x1b[0m',
+};
+
+function colorize(level, text) {
+  if (!useColor) return text;
+  const color = COLORS[level] ?? '';
+  return `${color}${text}${COLORS.reset}`;
+}
+
+const ESLINT_CONFIG_FILES = [
   'eslint.config.js',
   'eslint.config.mjs',
   'eslint.config.cjs',
   'eslint.config.ts',
+  'eslint.config.mts',
+  'eslint.config.cts',
   '.eslintrc',
   '.eslintrc.js',
   '.eslintrc.cjs',
   '.eslintrc.json',
-  '.eslintrc.yml',
   '.eslintrc.yaml',
+  '.eslintrc.yml',
 ];
 
-const CI_PATHS = [
-  '.github/workflows',
+const OXC_CONFIG_FILES = ['.oxlintrc.json', '.oxfmtrc.json', '.oxfmtrc.jsonc'];
+
+const LINT_STAGED_FILES = [
+  '.lintstagedrc',
+  '.lintstagedrc.json',
+  '.lintstagedrc.js',
+  '.lintstagedrc.cjs',
+  '.lintstagedrc.mjs',
+  '.lintstagedrc.yaml',
+  '.lintstagedrc.yml',
+  'lint-staged.config.js',
+  'lint-staged.config.cjs',
+  'lint-staged.config.mjs',
+];
+
+const SINGLE_CI_FILES = [
   '.gitlab-ci.yml',
-  '.circleci/config.yml',
+  'bitbucket-pipelines.yml',
   'azure-pipelines.yml',
+  '.circleci/config.yml',
+  'Jenkinsfile',
 ];
 
-const EDITOR_PATHS = [
-  '.vscode/settings.json',
-  '.idea',
-  '.editorconfig',
-];
+const EDITOR_FILES = ['.vscode/settings.json', '.vscode/extensions.json'];
 
-/**
- * Analyzes the repository's current setup regarding code quality tools,
- * detecting installed packages, configuration files, and active references
- * in scripts, CI pipelines, hooks, and editor settings.
- */
-export function analyze(root, exec = execFileSync) {
-  const pkg = readPackageJson(root);
-  const manager = detectPackageManager(root);
+const KNOWN_PRETTIER_PLUGINS = ['prettier-plugin-organize-imports', 'prettier-plugin-tailwindcss'];
 
-  const eslint = analyzeTool(root, {
-    name: 'eslint',
-    configCandidates: ESLINT_CONFIG_CANDIDATES,
-    packageNames: ['eslint'],
-  }, exec);
+const ESLINT_PACKAGE = /^(eslint|@eslint\/.+|typescript-eslint|@typescript-eslint\/.+|eslint-.+|@vue\/eslint-config-.+|vue-eslint-parser)$/;
+const PRETTIER_PACKAGE = /^(prettier|prettier-plugin-.+|@prettier\/.+)$/;
 
-  const prettier = analyzeTool(root, {
-    name: 'prettier',
-    configCandidates: PRETTIER_CONFIG_FILES,
-    packageNames: ['prettier'],
-  }, exec);
+const TOOL_PATTERN = {
+  eslint: /\beslint\b/i,
+  prettier: /\bprettier\b/i,
+  oxlint: /\boxlint\b/i,
+  oxfmt: /\boxfmt\b/i,
+};
 
-  const oxc = {
-    oxlint: hasPackage(pkg, 'oxlint')
-      || existsSync(join(root, '.oxlintrc.json'))
-      || existsSync(join(root, '.oxlintrc.jsonc')),
-    oxfmt: hasPackage(pkg, 'oxfmt')
-      || existsSync(join(root, '.oxfmtrc.json'))
-      || existsSync(join(root, '.oxfmtrc.jsonc')),
-    vitePlus: hasPackage(pkg, 'vite-plus'),
-  };
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-  return {
-    packageManager: manager,
-    eslint,
-    prettier,
-    oxc,
-  };
-}
-
-function analyzeTool(root, { name, configCandidates, packageNames }, exec) {
-  const configs = configCandidates.filter((f) => existsSync(join(root, f)));
-  const declared = packageNames.some((p) => hasPackage(readPackageJson(root), p));
-  const packageJsonConfig = name === 'prettier' && !!readPackageJson(root).prettier;
-
-  const references = findReferences(root, name, exec);
-  const lastChanged = configs.length > 0
-    ? gitLastChanged(root, configs[0], exec)
-    : null;
-
-  return {
-    configs,
-    packageJsonConfig,
-    declared,
-    references,
-    lastChanged,
-    probablyUnused: configs.length > 0 && !references.any && isStale(lastChanged),
-  };
-}
-
-function mentionsTool(content, tool) {
-  if (!content) return false;
-
-  // Match as a separate word, command invocation, or quoted string rather than a substring.
-  // This avoids false positives like "prettierrc" inside a glob pattern in .editorconfig.
-  const patterns = [
-    new RegExp(`\\b${tool}\\b`, 'i'),
-    new RegExp(`npx\\s+${tool}\\b`, 'i'),
-    new RegExp(`["']${tool}["']`, 'i'),
-    new RegExp(`\\b${tool}\\s+--`, 'i'), // e.g., prettier --write
-  ];
-
-  return patterns.some((re) => re.test(content));
-}
-
-function findReferences(root, tool, exec) {
-  const details = [];
-  let scripts = false;
-  let ci = false;
-  let hooks = false;
-  let editor = false;
-
-  const pkg = readPackageJson(root);
-  if (pkg.scripts) {
-    for (const [script, cmd] of Object.entries(pkg.scripts)) {
-      if (typeof cmd === 'string' && mentionsTool(cmd, tool)) {
-        scripts = true;
-        details.push(`package.json script "${script}"`);
-      }
-    }
-  }
-
-  for (const ciPath of CI_PATHS) {
-    const full = join(root, ciPath);
-    if (!existsSync(full)) continue;
-
-    if (statSync(full).isDirectory()) {
-      for (const file of readdirSync(full)) {
-        if (file.endsWith('.yml') || file.endsWith('.yaml')) {
-          const content = safeRead(join(full, file));
-          if (mentionsTool(content, tool)) {
-            ci = true;
-            details.push(`${ciPath}/${file}`);
-          }
-        }
-      }
-    } else if (mentionsTool(safeRead(full), tool)) {
-      ci = true;
-      details.push(ciPath);
-    }
-  }
-
-  // Check .husky hooks
-  const huskyDir = join(root, '.husky');
-  if (existsSync(huskyDir) && statSync(huskyDir).isDirectory()) {
-    for (const file of readdirSync(huskyDir)) {
-      const content = safeRead(join(huskyDir, file));
-      if (mentionsTool(content, tool)) {
-        hooks = true;
-        details.push(`.husky/${file}`);
-      }
-    }
-  }
-
-  // Check editor settings
-  for (const editorPath of EDITOR_PATHS) {
-    const full = join(root, editorPath);
-    if (!existsSync(full)) continue;
-
-    // .editorconfig almost never "uses" a tool, it only configures style. Skip it entirely.
-    if (editorPath === '.editorconfig') continue;
-
-    if (mentionsTool(safeRead(full), tool)) {
-      editor = true;
-      details.push(editorPath);
-    }
-  }
-
-  return {
-    scripts,
-    ci,
-    hooks,
-    editor,
-    any: scripts || ci || hooks || editor,
-    details,
-  };
-}
-
-function gitLastChanged(root, file, exec) {
+function readText(path) {
   try {
-    const out = exec('git', ['log', '-1', '--format=%cI', '--', file], {
-      cwd: root,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return out.trim() || null;
+    return readFileSync(path, 'utf8');
   } catch {
     return null;
   }
 }
 
-function isStale(isoDate, months = 6) {
-  if (!isoDate) return false;
-  const then = new Date(isoDate);
-  const cutoff = new Date();
-  cutoff.setMonth(cutoff.getMonth() - months);
-  return then < cutoff;
-}
-
-function hasPackage(pkg, name) {
-  return !!(pkg.dependencies?.[name] || pkg.devDependencies?.[name]);
-}
-
-function safeRead(path) {
+function listFiles(dir) {
   try {
-    return readFileSync(path, 'utf8');
+    return readdirSync(dir).filter((name) => {
+      try {
+        return statSync(join(dir, name)).isFile();
+      } catch {
+        return false;
+      }
+    });
   } catch {
-    return '';
+    return [];
   }
 }
 
-function readPackageJson(root) {
+/** Date of the last commit touching `file`, or null (no history / not tracked). */
+function lastChanged(root, file, exec, now) {
   try {
-    return JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    const iso = exec('git', ['log', '-1', '--format=%cI', '--', file], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!iso) return null;
+
+    const ageDays = Math.max(0, Math.floor((now - new Date(iso)) / DAY_MS));
+    return { date: iso.slice(0, 10), ageDays };
   } catch {
-    return {};
+    return null;
   }
+}
+
+/**
+ * Where do ESLint / Prettier actually get *run*? Only literal mentions are
+ * visible: a script that reaches the tool indirectly, a global editor
+ * setting, or another repository's CI will not show up here. Merely being
+ * listed in devDependencies is deliberately not counted as usage.
+ *
+ * "strong" = something executes it. "weak" = only editor integration.
+ */
+function collectUsage(root, gitDir, pkg) {
+  const usage = { eslint: [], prettier: [] };
+
+  const scan = (text, where, strength) => {
+    if (typeof text !== 'string') return;
+    for (const tool of ['eslint', 'prettier']) {
+      if (TOOL_PATTERN[tool].test(text)) usage[tool].push({ where, strength });
+    }
+  };
+
+  for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
+    scan(command, `package.json script "${name}"`, 'strong');
+  }
+
+  if (pkg['lint-staged'] !== undefined) {
+    scan(JSON.stringify(pkg['lint-staged']), 'package.json "lint-staged"', 'strong');
+  }
+  for (const file of LINT_STAGED_FILES) {
+    scan(readText(join(root, file)), file, 'strong');
+  }
+
+  const workflows = join(root, '.github', 'workflows');
+  for (const name of listFiles(workflows)) {
+    scan(readText(join(workflows, name)), `.github/workflows/${name}`, 'strong');
+  }
+  for (const file of SINGLE_CI_FILES) {
+    scan(readText(join(root, file)), file, 'strong');
+  }
+
+  const husky = join(root, '.husky');
+  for (const name of listFiles(husky)) {
+    scan(readText(join(husky, name)), `.husky/${name}`, 'strong');
+  }
+
+  if (gitDir) {
+    const hooksDir = join(gitDir, 'hooks');
+    for (const name of listFiles(hooksDir)) {
+      if (name.endsWith('.sample') || name.includes('.backup.')) continue;
+      scan(readText(join(hooksDir, name)), `.git/hooks/${name}`, 'strong');
+    }
+  }
+
+  for (const file of EDITOR_FILES) {
+    scan(readText(join(root, file)), file, 'weak');
+  }
+
+  return usage;
+}
+
+function collectHooks(gitDir) {
+  if (!gitDir) return [];
+
+  const hooksDir = join(gitDir, 'hooks');
+  return listFiles(hooksDir)
+    .filter((name) => !name.endsWith('.sample') && !name.includes('.backup.'))
+    .map((name) => {
+      const text = readText(join(hooksDir, name)) ?? '';
+      return {
+        name,
+        hookifyManaged: text.includes(HOOKIFY_MARKER),
+        runs: Object.keys(TOOL_PATTERN).filter((tool) => TOOL_PATTERN[tool].test(text)),
+      };
+    })
+    .filter((hook) => hook.runs.length > 0);
+}
+
+/** Which tool binaries exist in node_modules/.bin? null when nothing is installed yet. */
+function collectBinaries(root) {
+  const binDir = join(root, 'node_modules', '.bin');
+  if (!existsSync(join(root, 'node_modules'))) return null;
+
+  return Object.fromEntries(
+    Object.keys(TOOL_PATTERN).map((tool) => [
+      tool,
+      existsSync(join(binDir, tool)) || existsSync(join(binDir, `${tool}.cmd`)),
+    ]),
+  );
+}
+
+export function collectFacts(root, { gitDir = null, exec = execFileSync, now = new Date() } = {}) {
+  const pkg = readPackageJson(root);
+  const declared = Object.keys({ ...pkg.dependencies, ...pkg.devDependencies });
+
+  const configEntry = (file) => ({ file, lastChanged: lastChanged(root, file, exec, now) });
+
+  const eslintConfigs = ESLINT_CONFIG_FILES.filter((f) => existsSync(join(root, f))).map(configEntry);
+  if (pkg.eslintConfig !== undefined) {
+    eslintConfigs.push({ file: 'package.json (eslintConfig)', lastChanged: null });
+  }
+
+  const prettierConfigs = PRETTIER_CONFIG_FILES.filter((f) => existsSync(join(root, f))).map(configEntry);
+  if (pkg.prettier !== undefined) {
+    prettierConfigs.push({ file: 'package.json (prettier)', lastChanged: null });
+  }
+
+  const prettierConfigText = [
+    ...prettierConfigs.map((c) => readText(join(root, c.file)) ?? ''),
+    JSON.stringify(pkg.prettier ?? ''),
+  ].join('\n');
+
+  return {
+    packageManager: detectPackageManager(root),
+    hasNodeModules: existsSync(join(root, 'node_modules')),
+    eslint: {
+      configs: eslintConfigs,
+      packages: declared.filter((name) => ESLINT_PACKAGE.test(name)),
+    },
+    prettier: {
+      configs: prettierConfigs,
+      packages: declared.filter((name) => PRETTIER_PACKAGE.test(name)),
+      plugins: KNOWN_PRETTIER_PLUGINS.filter((name) => prettierConfigText.includes(name)),
+      hasIgnoreFile: existsSync(join(root, '.prettierignore')),
+    },
+    oxc: {
+      configs: OXC_CONFIG_FILES.filter((f) => existsSync(join(root, f))),
+      packages: ['oxlint', 'oxfmt'].filter((name) => declared.includes(name)),
+      vitePlus: declared.includes('vite-plus'),
+    },
+    usage: collectUsage(root, gitDir, pkg),
+    hooks: collectHooks(gitDir),
+    binaries: collectBinaries(root),
+  };
+}
+
+// ---------------------------------------------------------------------------
+
+export function usageVerdict(evidence) {
+  if (evidence.some((e) => e.strength === 'strong')) return 'in-use';
+  if (evidence.length > 0) return 'editor-only';
+  return 'no-evidence';
+}
+
+function removalCommand(manager, packages) {
+  const verb = { npm: 'uninstall', pnpm: 'remove', yarn: 'remove', bun: 'remove' }[manager] ?? 'uninstall';
+  return `${manager} ${verb} ${packages.join(' ')}`;
+}
+
+function tidyList(items) {
+  return items.join(', ');
+}
+
+/** Pure: turns facts into per-tool findings and a list of suggestions. */
+export function evaluate(facts) {
+  const eslint = {
+    found: facts.eslint.configs.length > 0 || facts.eslint.packages.length > 0,
+    verdict: usageVerdict(facts.usage.eslint),
+  };
+  const prettier = {
+    found: facts.prettier.configs.length > 0 || facts.prettier.packages.length > 0,
+    verdict: usageVerdict(facts.usage.prettier),
+  };
+
+  const oxcPresent = facts.oxc.packages.length > 0 || facts.oxc.vitePlus || facts.oxc.configs.length > 0;
+  const hasOxlint = facts.oxc.packages.includes('oxlint') || facts.oxc.vitePlus;
+  const hasOxfmt = facts.oxc.packages.includes('oxfmt') || facts.oxc.vitePlus;
+
+  const suggestions = [];
+  const warn = (text) => suggestions.push({ level: 'warn', text });
+  const info = (text) => suggestions.push({ level: 'info', text });
+
+  if (eslint.found) {
+    const configNames = tidyList(facts.eslint.configs.map((c) => c.file));
+    const allLegacy = facts.eslint.configs.length > 0 && facts.eslint.configs.every((c) => !c.file.startsWith('eslint.config.'));
+    const removal =
+      facts.eslint.packages.length > 0
+        ? ` and run \`${removalCommand(facts.packageManager, facts.eslint.packages)}\``
+        : '';
+
+    if (eslint.verdict === 'no-evidence') {
+      warn(
+        `ESLint is set up (${configNames || 'packages only'}) but nothing in this repository runs it — no package.json script, lint-staged, CI workflow, Husky or git hook mentions it. It is probably unused. If so, remove it instead of migrating it: delete the config${removal}.`,
+      );
+    } else if (eslint.verdict === 'editor-only') {
+      info(
+        'ESLint shows up only in editor settings, not in any script, CI or hook. Check whether anyone relies on it before removing or migrating it.',
+      );
+    } else if (!hasOxlint) {
+      info(
+        'ESLint is in use. oxlint can replace much of it, but there is no safe automatic conversion: `npx @oxlint/migrate eslint.config.js` translates rules mechanically and tends to produce a large .oxlintrc.json with many skipped rules (many vue/* rules have no equivalent). Review the result, and keep ESLint until oxlint covers what you need.',
+      );
+      if (allLegacy) {
+        info(
+          'Your ESLint config uses the legacy .eslintrc format. Hookify has only been tried with flat configs (eslint.config.js) — convert first.',
+        );
+      }
+    }
+  }
+
+  if (prettier.found) {
+    const configNames = tidyList(facts.prettier.configs.map((c) => c.file));
+    const removal =
+      facts.prettier.packages.length > 0
+        ? ` and run \`${removalCommand(facts.packageManager, facts.prettier.packages)}\``
+        : '';
+
+    if (prettier.verdict === 'no-evidence') {
+      warn(
+        `Prettier is set up (${configNames || 'packages only'}) but nothing in this repository runs it — no package.json script, lint-staged, CI workflow, Husky or git hook mentions it. It is probably unused. If so, remove it instead of migrating it: delete the config${removal}.`,
+      );
+    } else if (prettier.verdict === 'editor-only') {
+      info(
+        'Prettier shows up only in editor settings, not in any script, CI or hook. Check whether anyone relies on it before removing or migrating it.',
+      );
+    } else if (!hasOxfmt) {
+      info(
+        'Prettier is in use. oxfmt can replace it: `npx oxfmt@latest --migrate prettier` converts printWidth, quotes, overrides, .prettierignore and Tailwind plugin settings into .oxfmtrc.json. Then run `npx oxfmt` and review the diff — formatting is close to Prettier\'s but not identical, so expect some files to change.',
+      );
+    }
+
+    if (prettier.verdict !== 'no-evidence' && facts.prettier.plugins.includes('prettier-plugin-organize-imports')) {
+      info(
+        'prettier-plugin-organize-imports is not supported by oxfmt. Its built-in "sortImports" option is the nearest replacement, but it orders imports with a different algorithm (similar to eslint-plugin-perfectionist), so turning it on reorders imports across the codebase. Enable it deliberately and review the diff.',
+      );
+    }
+    if (prettier.verdict !== 'no-evidence' && facts.prettier.plugins.includes('prettier-plugin-tailwindcss')) {
+      info('prettier-plugin-tailwindcss: the oxfmt migration carries this over as its "sortTailwindcss" option.');
+    }
+  }
+
+  if (oxcPresent && (eslint.found || prettier.found)) {
+    info(
+      'OXC tooling is installed alongside ESLint/Prettier. Check which pair actually runs, so you are not maintaining two toolchains.',
+    );
+  }
+
+  // Hooks that call tools which aren't installed fail every commit. Skip when
+  // node_modules is missing: a fresh clone would make everything look absent.
+  if (facts.binaries) {
+    for (const hook of facts.hooks) {
+      const missing = hook.runs.filter((tool) => !facts.binaries[tool]);
+      if (missing.length === 0) continue;
+
+      const fix = hook.hookifyManaged
+        ? 'Install them, or switch this project\'s checks in the Hookify dashboard and run `hookify sync`.'
+        : 'Install them, or fix the hook.';
+      warn(
+        `Git hook "${hook.name}" runs ${tidyList(missing)}, which ${missing.length > 1 ? 'are' : 'is'} not installed in this project — commits will fail with "command not found". ${fix}`,
+      );
+    }
+  } else if (facts.hooks.length > 0) {
+    info('node_modules was not found, so installed git hooks could not be checked against the tools they call. Install dependencies and run this again.');
+  }
+
+  if (!eslint.found && !prettier.found) {
+    info(
+      oxcPresent
+        ? 'No ESLint or Prettier setup found, and OXC tooling is already in place — nothing to migrate.'
+        : 'No ESLint or Prettier setup found — nothing to migrate.',
+    );
+  }
+
+  return { eslint, prettier, oxcPresent, suggestions };
+}
+
+// ---------------------------------------------------------------------------
+
+function ageLabel(ageDays) {
+  if (ageDays < 1) return 'today';
+  if (ageDays < 60) return `${ageDays} day${ageDays === 1 ? '' : 's'} ago`;
+  if (ageDays < 730) return `${Math.floor(ageDays / 30)} months ago`;
+  return `${Math.floor(ageDays / 365)} years ago`;
+}
+
+const VERDICT_TEXT = {
+  'in-use': 'in use',
+  'editor-only': 'editor integration only',
+  'no-evidence': 'probably unused',
+};
+
+const MAX_EVIDENCE = 5;
+
+function toolSection(title, section, found, verdict, usage) {
+  const lines = [title];
+
+  if (!found) {
+    lines.push('  not found');
+    return lines;
+  }
+
+  for (const config of section.configs) {
+    const changed = config.lastChanged
+      ? ` — last changed ${config.lastChanged.date} (${ageLabel(config.lastChanged.ageDays)})`
+      : '';
+    lines.push(`  config:    ${config.file}${changed}`);
+  }
+  if (section.configs.length === 0) lines.push('  config:    none (packages only)');
+  if (section.packages.length > 0) lines.push(`  packages:  ${tidyList(section.packages)}`);
+  if (section.plugins?.length > 0) lines.push(`  plugins:   ${tidyList(section.plugins)}`);
+
+  if (usage.length === 0) {
+    lines.push('  usage:     no evidence it runs');
+  } else {
+    usage.slice(0, MAX_EVIDENCE).forEach((entry, i) => {
+      const label = i === 0 ? '  usage:     ' : '             ';
+      lines.push(`${label}${entry.where}${entry.strength === 'weak' ? ' (editor only)' : ''}`);
+    });
+    if (usage.length > MAX_EVIDENCE) lines.push(`             …and ${usage.length - MAX_EVIDENCE} more`);
+  }
+
+  lines.push(`  verdict:   ${VERDICT_TEXT[verdict]}`);
+  return lines;
+}
+
+/** Pure: facts + findings -> lines of text. */
+export function renderReport(facts, findings) {
+  const lines = [];
+
+  lines.push(`Package manager: ${facts.packageManager}`, '');
+
+  lines.push(...toolSection('ESLint', facts.eslint, findings.eslint.found, findings.eslint.verdict, facts.usage.eslint), '');
+  lines.push(
+    ...toolSection('Prettier', facts.prettier, findings.prettier.found, findings.prettier.verdict, facts.usage.prettier),
+    '',
+  );
+
+  lines.push('OXC (oxlint / oxfmt)');
+  if (!findings.oxcPresent) {
+    lines.push('  not found');
+  } else {
+    if (facts.oxc.packages.length > 0) lines.push(`  packages:  ${tidyList(facts.oxc.packages)}`);
+    if (facts.oxc.vitePlus) lines.push('  packages:  vite-plus (bundles oxlint/oxfmt)');
+    if (facts.oxc.configs.length > 0) lines.push(`  config:    ${tidyList(facts.oxc.configs)}`);
+  }
+  lines.push('');
+
+  if (facts.hooks.length > 0) {
+    lines.push('Git hooks that run these tools');
+    for (const hook of facts.hooks) {
+      lines.push(`  ${hook.name}${hook.hookifyManaged ? ' (Hookify)' : ''} — runs: ${tidyList(hook.runs)}`);
+    }
+    lines.push('');
+  }
+
+  lines.push('Suggestions');
+  if (findings.suggestions.length === 0) {
+    lines.push('  Nothing to suggest.');
+  } else {
+    findings.suggestions.forEach(({ level, text }, i) => {
+      const prefix = level === 'warn' ? '[!] ' : '';
+      lines.push(`  ${i + 1}. ${colorize(level, prefix + text)}`);
+    });
+  }
+
+  lines.push(
+    '',
+    'This is based only on files in this repository. Global editor settings, other',
+    'repositories\' CI and scripts that reach a tool indirectly are invisible here —',
+    'treat "probably unused" as a prompt to verify, not a verdict.',
+  );
+
+  return lines;
 }

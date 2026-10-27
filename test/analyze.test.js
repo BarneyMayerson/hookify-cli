@@ -2,16 +2,22 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 
-import { analyze } from '../src/analyze.js';
+import {
+  collectFacts,
+  evaluate,
+  renderReport,
+  usageVerdict,
+} from '../src/analyze.js';
 
 function tempProject(files = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'hookify-analyze-'));
   for (const [name, content] of Object.entries(files)) {
     const full = join(dir, name);
-    mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, typeof content === 'string' ? content : JSON.stringify(content));
+    const parent = join(dir, name.split('/').slice(0, -1).join('/'));
+    if (name.includes('/')) mkdirSync(parent, { recursive: true });
+    writeFileSync(full, typeof content === 'string' ? content : JSON.stringify(content, null, 2));
   }
   return dir;
 }
@@ -25,69 +31,163 @@ function fakeExec(responses = {}) {
   };
 }
 
-describe('analyze', () => {
-  test('detects unused eslint config with no references and stale git history', () => {
-    const dir = tempProject({
-      'eslint.config.js': 'export default [];',
-      'package.json': { devDependencies: { eslint: '^9.0.0' } },
-    });
-
-    const exec = fakeExec({
-      'git log -1 --format=%cI -- eslint.config.js': '2024-01-15T10:00:00Z\n',
-    });
-
-    const result = analyze(dir, exec);
-
-    assert.equal(result.eslint.configs.length, 1);
-    assert.equal(result.eslint.declared, true);
-    assert.equal(result.eslint.references.any, false);
-    assert.equal(result.eslint.probablyUnused, true);
+describe('usageVerdict', () => {
+  test('returns in-use when there is strong evidence', () => {
+    assert.equal(usageVerdict([{ strength: 'strong' }]), 'in-use');
+    assert.equal(usageVerdict([{ strength: 'weak' }, { strength: 'strong' }]), 'in-use');
   });
 
-  test('detects prettier referenced in a script', () => {
+  test('returns editor-only when only weak evidence exists', () => {
+    assert.equal(usageVerdict([{ strength: 'weak' }]), 'editor-only');
+  });
+
+  test('returns no-evidence when empty', () => {
+    assert.equal(usageVerdict([]), 'no-evidence');
+  });
+});
+
+describe('evaluate', () => {
+  test('warns when ESLint config exists but nothing runs it', () => {
+    const facts = {
+      packageManager: 'npm',
+      eslint: { configs: [{ file: 'eslint.config.js' }], packages: ['eslint'] },
+      prettier: { configs: [], packages: [] },
+      oxc: { packages: [], vitePlus: false, configs: [] },
+      usage: { eslint: [], prettier: [] },
+      hooks: [],
+      binaries: null,
+    };
+
+    const findings = evaluate(facts);
+
+    assert.equal(findings.eslint.verdict, 'no-evidence');
+    assert.ok(findings.suggestions.some((s) => s.level === 'warn' && s.text.includes('probably unused')));
+  });
+
+  test('suggests oxfmt migration when Prettier is in use and oxfmt is absent', () => {
+    const facts = {
+      packageManager: 'npm',
+      eslint: { configs: [], packages: [] },
+      prettier: { configs: [{ file: '.prettierrc' }], packages: ['prettier'], plugins: [] },
+      oxc: { packages: [], vitePlus: false, configs: [] },
+      usage: { eslint: [], prettier: [{ strength: 'strong', where: 'script' }] },
+      hooks: [],
+      binaries: null,
+    };
+
+    const findings = evaluate(facts);
+
+    assert.equal(findings.prettier.verdict, 'in-use');
+    assert.ok(findings.suggestions.some((s) => s.text.includes('oxfmt@latest --migrate prettier')));
+  });
+
+  test('does not suggest migration when oxfmt is already present', () => {
+    const facts = {
+      packageManager: 'npm',
+      eslint: { configs: [], packages: [] },
+      prettier: { configs: [{ file: '.prettierrc' }], packages: ['prettier'], plugins: [] },
+      oxc: { packages: ['oxfmt'], vitePlus: false, configs: [] },
+      usage: { eslint: [], prettier: [{ strength: 'strong' }] },
+      hooks: [],
+      binaries: null,
+    };
+
+    const findings = evaluate(facts);
+    assert.ok(!findings.suggestions.some((s) => s.text.includes('--migrate prettier')));
+  });
+
+  test('warns about hook calling a missing binary', () => {
+    const facts = {
+      packageManager: 'npm',
+      eslint: { configs: [], packages: [] },
+      prettier: { configs: [], packages: [] },
+      oxc: { packages: [], vitePlus: false, configs: [] },
+      usage: { eslint: [], prettier: [] },
+      hooks: [{ name: 'pre-commit', hookifyManaged: false, runs: ['eslint'] }],
+      binaries: { eslint: false, prettier: true, oxlint: false, oxfmt: false },
+    };
+
+    const findings = evaluate(facts);
+    assert.ok(findings.suggestions.some((s) => s.level === 'warn' && s.text.includes('pre-commit')));
+  });
+});
+
+describe('renderReport', () => {
+  test('renders a minimal report for an empty project', () => {
+    const facts = {
+      packageManager: 'npm',
+      eslint: { configs: [], packages: [] },
+      prettier: { configs: [], packages: [] },
+      oxc: { packages: [], vitePlus: false, configs: [] },
+      usage: { eslint: [], prettier: [] },
+      hooks: [],
+    };
+    const findings = evaluate(facts);
+
+    const lines = renderReport(facts, findings);
+    const text = lines.join('\n');
+
+    assert.match(text, /Package manager: npm/);
+    assert.match(text, /ESLint\n  not found/);
+    assert.match(text, /Prettier\n  not found/);
+    assert.match(text, /OXC \(oxlint \/ oxfmt\)\n  not found/);
+  });
+
+  test('shows last changed date and verdict', () => {
+    const facts = {
+      packageManager: 'pnpm',
+      eslint: {
+        configs: [{ file: 'eslint.config.js', lastChanged: { date: '2026-01-09', ageDays: 200 } }],
+        packages: ['eslint'],
+      },
+      prettier: { configs: [], packages: [] },
+      oxc: { packages: [], vitePlus: false, configs: [] },
+      usage: { eslint: [{ where: 'package.json script "lint"', strength: 'strong' }], prettier: [] },
+      hooks: [],
+    };
+    const findings = evaluate(facts);
+
+    const text = renderReport(facts, findings).join('\n');
+
+    assert.match(text, /config:    eslint\.config\.js — last changed 2026-01-09/);
+    assert.match(text, /verdict:   in use/);
+    assert.match(text, /package\.json script "lint"/);
+  });
+});
+
+describe('collectFacts', () => {
+  test('detects eslint config and script usage', () => {
     const dir = tempProject({
-      '.prettierrc': '{"semi": false}',
+      'eslint.config.js': 'export default [];',
       'package.json': {
-        scripts: { format: 'prettier --write .' },
-        devDependencies: { prettier: '^3.0.0' },
+        scripts: { lint: 'eslint .' },
+        devDependencies: { eslint: '^9.0.0' },
       },
     });
 
-    const result = analyze(dir, fakeExec());
+    const facts = collectFacts(dir, { exec: fakeExec() });
 
-    assert.equal(result.prettier.references.scripts, true);
-    assert.equal(result.prettier.probablyUnused, false);
+    assert.equal(facts.eslint.configs.length, 1);
+    assert.equal(facts.eslint.packages.includes('eslint'), true);
+    assert.equal(facts.usage.eslint.length, 1);
+    assert.equal(facts.usage.eslint[0].strength, 'strong');
   });
 
-  test('detects reference in GitHub workflow', () => {
+  test('detects oxfmtrc.jsonc', () => {
     const dir = tempProject({
-      'eslint.config.js': '',
-      '.github/workflows/ci.yml': 'run: npx eslint .',
-    });
-
-    const result = analyze(dir, fakeExec());
-
-    assert.equal(result.eslint.references.ci, true);
-    assert.ok(result.eslint.references.details.some((d) => d.includes('ci.yml')));
-  });
-
-  test('reports existing oxfmt', () => {
-    const dir = tempProject({
+      '.oxfmtrc.jsonc': '{ "printWidth": 100 }',
       'package.json': { devDependencies: { oxfmt: '^0.1.0' } },
-      '.oxfmtrc.json': '{}',
     });
 
-    const result = analyze(dir);
-
-    assert.equal(result.oxc.oxfmt, true);
+    const facts = collectFacts(dir);
+    assert.ok(facts.oxc.configs.includes('.oxfmtrc.jsonc'));
+    assert.ok(facts.oxc.packages.includes('oxfmt'));
   });
 
-  test('reuses detectPackageManager', () => {
-    const dir = tempProject({
-      'package.json': { packageManager: 'pnpm@9.0.0' },
-      'pnpm-lock.yaml': '',
-    });
-
-    assert.equal(analyze(dir).packageManager, 'pnpm');
+  test('returns null binaries when node_modules is missing', () => {
+    const dir = tempProject({ 'package.json': {} });
+    const facts = collectFacts(dir);
+    assert.equal(facts.binaries, null);
+    assert.equal(facts.hasNodeModules, false);
   });
 });

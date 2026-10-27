@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 export const MIGRATION_BRANCH = 'hookify/migrate-to-oxc';
 export const COMMIT_MESSAGE = 'chore: migrate ESLint + Prettier config to OXC (oxlint/oxfmt)';
+export const COMMIT_MESSAGE_OXFMT = 'chore: migrate Prettier config to oxfmt';
 
 /**
  * Every function here takes an injectable `exec` (defaults to
@@ -75,7 +76,7 @@ export const PRETTIER_CONFIG_FILES = [
   'prettier.config.ts',
 ];
 
-function readPackageJson(root) {
+export function readPackageJson(root) {
   try {
     return JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   } catch {
@@ -163,13 +164,13 @@ export function detectPackageManager(root) {
 export function installCommand(manager, packages) {
   switch (manager) {
     case 'pnpm':
-      return ['pnpm', ['add', '-D', ...packages]];
+      return ['pnpm', ['add', '-D', '--ignore-scripts', ...packages]];
     case 'yarn':
-      return ['yarn', ['add', '-D', ...packages]];
+      return ['yarn', ['add', '-D', '--silent', ...packages]];
     case 'bun':
       return ['bun', ['add', '-d', ...packages]];
     default:
-      return ['npm', ['install', '-D', ...packages]];
+      return ['npm', ['install', '-D', '--no-fund', '--no-audit', ...packages]];
   }
 }
 
@@ -181,14 +182,13 @@ export function missingPackages(root, names) {
 }
 
 /**
- * The migration tools only write config files; without the binaries
- * installed, `npx --no-install oxlint` in a Hookify hook fails outright.
- * stdio is inherited so a slow install isn't a silent hang.
- *
+ * @param {string} root
+ * @param {Function} [exec]
+ * @param {string[]} [packages] — both oxlint and oxfmt are installed by default
  * @returns {{installed: string[], manager: string|null}}
  */
-export function installOxcPackages(root, exec = execFileSync) {
-  const missing = missingPackages(root, OXC_PACKAGES);
+export function installOxcPackages(root, exec = execFileSync, packages = OXC_PACKAGES) {
+  const missing = missingPackages(root, packages);
   if (missing.length === 0) return { installed: [], manager: null };
 
   const manager = detectPackageManager(root);
@@ -257,8 +257,8 @@ export function stagedStat(cwd, exec = execFileSync) {
 
 // stdio is inherited so the output of any pre-commit hook is visible —
 // a rejected commit is otherwise a silent, confusing failure.
-export function commitMigration(cwd, exec = execFileSync) {
-  exec('git', ['commit', '-m', COMMIT_MESSAGE], { cwd, stdio: 'inherit' });
+export function commitMigration(cwd, exec = execFileSync, message = COMMIT_MESSAGE) {
+  exec('git', ['commit', '-m', message], { cwd, stdio: 'inherit' });
 }
 
 /**

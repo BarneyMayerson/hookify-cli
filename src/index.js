@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
-import { analyze } from './analyze.js';
 import { installHook, removeManagedHook, clearManagedHooks, HOOK_TYPES } from './hooks.js';
 import { resolveManifest, clearCache } from './cache.js';
 import { resolveGitDir, repoRoot, detectMonorepo } from './repo.js';
@@ -24,7 +23,10 @@ import {
   stagedStat,
   commitMigration,
   rollbackMigration,
+  COMMIT_MESSAGE,
+  COMMIT_MESSAGE_OXFMT,
 } from './migrate.js';
+import { collectFacts, evaluate, renderReport } from './analyze.js';
 
 const SUPPORTED_SCHEMA_VERSION = 1;
 const DEFAULT_API = 'https://hookify.dev/api/v1';
@@ -65,10 +67,6 @@ async function sync() {
     fetchManifest(apiBase, token),
   );
 
-  // A dead token (revoked or the project was deleted) is categorically
-  // different from "can't reach the server right now": falling back to
-  // cache would mean silently running stale checks forever for a project
-  // that no longer exists. Instead: stop managing it, tell the user why.
   if (error instanceof UnauthorizedError) {
     log('This project token is no longer valid — it may have been revoked or the project deleted.');
     const removed = clearManagedHooks(gitDir, HOOK_TYPES);
@@ -82,7 +80,6 @@ async function sync() {
   }
 
   if (source === 'none') {
-    // First run with no network: no cache yet, nothing to install.
     log('First-time setup requires internet. Skipping checks.');
     if (error) log(`Reason: ${error.message}`);
     return;
@@ -132,16 +129,33 @@ async function askYesNo(question) {
   return /^y(es)?$/i.test(answer.trim());
 }
 
+async function runAnalyze() {
+  const root = repoRoot();
+  if (!root) {
+    log('Not a git repository. Run this inside your project.');
+    process.exitCode = 1;
+    return;
+  }
+
+  const gitDir = resolveGitDir();
+  const facts = collectFacts(root, { gitDir });
+  const findings = evaluate(facts);
+  const lines = renderReport(facts, findings);
+
+  for (const line of lines) {
+    log(line);
+  }
+}
+
 /**
- * Runs locally in the already-checked-out repo — no cloning needed, the
- * CLI already sits where the code is. Commits to a local branch and stops
- * there: pushing + opening the PR is a deliberate manual step for now.
- *
- * Any way out other than a confirmed commit (a failing tool, nothing
- * changed, the user declining) rolls the repository back to where it
- * started, so the command never leaves a half-finished branch behind.
+ * @deprecated Use `hookify migrate oxfmt` instead.
  */
 async function migrate() {
+  log('Warning: `hookify migrate` is deprecated.');
+  log('Use `hookify migrate oxfmt` for the formatter.');
+  log('For the linter, run `npx @oxlint/migrate` manually and review the result.');
+  log('');
+
   const root = repoRoot();
 
   if (!root) {
@@ -180,8 +194,6 @@ async function migrate() {
     try {
       rollbackMigration(root, originalRef);
       log(`Rolled back: back on ${originalRef}, ${MIGRATION_BRANCH} removed.`);
-      // Only the files migrate itself can create are cleaned up. Say so if
-      // anything else showed up, rather than leave the user guessing.
       if (!isWorkingTreeClean(root)) {
         log('Note: some other changes in the working tree were left untouched (see `git status`).');
       }
@@ -214,8 +226,6 @@ async function migrate() {
     return;
   }
 
-  // oxfmt can't load Prettier plugins, so organize-imports would be lost
-  // silently. Its built-in sortImports is the closest replacement.
   if (usedOrganizeImports(root)) {
     const result = enableSortImports(root);
     if (result === 'enabled') {
@@ -242,7 +252,6 @@ async function migrate() {
   try {
     formatGeneratedConfigs(root);
   } catch (error) {
-    // Cosmetic: the user can still format these by hand.
     log(`Could not format the generated config files (${error.message}) — run \`npx oxfmt\` on them.`);
   }
 
@@ -274,10 +283,8 @@ async function migrate() {
   }
 
   try {
-    commitMigration(root);
+    commitMigration(root, undefined, COMMIT_MESSAGE);
   } catch {
-    // Typically a pre-commit hook rejecting the commit. Keep the staged
-    // work: rolling back here would throw away a finished migration.
     log(`The commit was rejected (see the output above). The changes are still staged on ${MIGRATION_BRANCH}.`);
     log('Fix the cause and run `git commit`, or `git commit --no-verify` if a hook is what blocked it.');
     process.exitCode = 1;
@@ -294,108 +301,152 @@ async function migrate() {
   log('(Hookify will be able to open the PR for you automatically in a future version.)');
 }
 
-function formatRelative(isoDate) {
-  if (!isoDate) return null;
-
-  const then = new Date(isoDate);
-  const now = new Date();
-  const diffMs = now - then;
-  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
-
-  if (diffDays < 1) return 'today';
-  if (diffDays === 1) return 'yesterday';
-  if (diffDays < 30) return `${diffDays} days ago`;
-  if (diffDays < 365) {
-    const months = Math.floor(diffDays / 30);
-    return months === 1 ? '1 month ago' : `${months} months ago`;
-  }
-
-  const years = Math.floor(diffDays / 365);
-  return years === 1 ? '1 year ago' : `${years} years ago`;
-}
-
-function printAnalyze(result) {
-  log(`Package manager: ${result.packageManager}`);
-
-  for (const tool of ['eslint', 'prettier']) {
-    const data = result[tool];
-    log('');
-    log(tool === 'eslint' ? 'ESLint' : 'Prettier');
-
-    if (data.configs.length === 0 && !data.declared && !data.packageJsonConfig) {
-      log('  Not found.');
-      continue;
-    }
-
-    if (data.configs.length > 0) {
-      log(`  Config: ${data.configs.join(', ')}`);
-    } else if (data.packageJsonConfig) {
-      log('  Config: in package.json');
-    } else {
-      log('  Config: none');
-    }
-
-    log(`  Declared in package.json: ${data.declared ? 'yes' : 'no'}`);
-
-    if (data.references.any) {
-      log(`  References: ${data.references.details.join(', ')}`);
-    } else {
-      log('  References: none found (scripts, CI, hooks, editor settings)');
-    }
-
-    if (data.lastChanged) {
-      const date = data.lastChanged.slice(0, 10);
-      const relative = formatRelative(data.lastChanged);
-      log(`  Last changed: ${date} (${relative})`);
-    }
-
-    if (data.probablyUnused) {
-      log('  Conclusion: probably unused');
-    } else if (data.references.any) {
-      log('  Conclusion: appears to be in use');
-    } else if (data.configs.length > 0 || data.packageJsonConfig) {
-      log('  Conclusion: config exists, but no clear references found');
-    }
-  }
-
-  log('');
-  log('OXC');
-  log(`  oxlint: ${result.oxc.oxlint ? 'found' : 'not found'}`);
-  log(`  oxfmt: ${result.oxc.oxfmt ? 'found' : 'not found'}`);
-  if (result.oxc.vitePlus) log('  vite-plus: found');
-
-  log('');
-  if (result.prettier.configs.length > 0 && !result.oxc.oxfmt) {
-    log('Formatter looks migratable. You can try: hookify migrate oxfmt');
-  }
-  if (result.eslint.configs.length > 0) {
-    log('Linter: migrate manually if desired:');
-    log('  npx @oxlint/migrate eslint.config.js');
-    log('  Warning: this often produces a large config and skips many rules.');
-  }
-}
-
-async function runAnalyze() {
+async function migrateOxfmt() {
   const root = repoRoot();
+
   if (!root) {
     log('Not a git repository. Run this inside your project.');
     process.exitCode = 1;
     return;
   }
 
-  const result = analyze(root);
-  printAnalyze(result);
+  if (!isWorkingTreeClean(root)) {
+    log('Working tree has uncommitted changes. Commit or stash them before migrating.');
+    process.exitCode = 1;
+    return;
+  }
+
+  if (currentBranchExists(root, MIGRATION_BRANCH)) {
+    log(`Branch ${MIGRATION_BRANCH} already exists. Delete it or finish that migration first.`);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (!existsSync(join(root, 'package.json'))) {
+    log('No package.json found — oxfmt needs somewhere to be installed.');
+    process.exitCode = 1;
+    return;
+  }
+
+  const originalRef = currentRef(root);
+
+  const rollback = () => {
+    try {
+      rollbackMigration(root, originalRef);
+      log(`Rolled back: back on ${originalRef}, ${MIGRATION_BRANCH} removed.`);
+      if (!isWorkingTreeClean(root)) {
+        log('Note: some other changes in the working tree were left untouched (see `git status`).');
+      }
+    } catch (error) {
+      log(`Automatic rollback failed: ${error.message}`);
+      log(`Clean up by hand: git reset --hard && git checkout ${originalRef} && git branch -D ${MIGRATION_BRANCH}`);
+    }
+  };
+
+  log(`Creating branch ${MIGRATION_BRANCH}...`);
+  createMigrationBranch(root);
+
+  log('Running oxfmt --migrate prettier...');
+  try {
+    log(runPrettierMigration(root).trim());
+  } catch (error) {
+    log(`Prettier migration failed: ${error.message}`);
+    rollback();
+    process.exitCode = 1;
+    return;
+  }
+
+  if (usedOrganizeImports(root)) {
+    const result = enableSortImports(root);
+    if (result === 'enabled') {
+      log('prettier-plugin-organize-imports was in use — enabled oxfmt "sortImports" to keep imports sorted.');
+    } else if (result !== 'already-set') {
+      log(`Could not enable "sortImports" automatically (${result} .oxfmtrc.json) — add \`"sortImports": true\` yourself.`);
+    }
+  }
+
+  try {
+    const { installed, manager } = installOxcPackages(root, undefined, ['oxfmt']);
+    if (installed.length > 0) {
+      log(`Installed ${installed.join(' + ')} as devDependencies (${manager}).`);
+    } else {
+      log('oxfmt is already installed.');
+    }
+  } catch (error) {
+    log(`Installing oxfmt failed: ${error.message}`);
+    rollback();
+    process.exitCode = 1;
+    return;
+  }
+
+  try {
+    formatGeneratedConfigs(root);
+  } catch (error) {
+    log(`Could not format the generated config files (${error.message}) — run \`npx oxfmt\` on them.`);
+  }
+
+  let stat;
+  try {
+    stageMigrationFiles(root);
+    stat = stagedStat(root).trim();
+  } catch (error) {
+    log(`Could not stage the migration changes: ${error.message}`);
+    rollback();
+    process.exitCode = 1;
+    return;
+  }
+
+  if (!stat) {
+    log('The migration tools changed nothing — nothing to commit.');
+    rollback();
+    return;
+  }
+
+  log('--- Changes (staged) ---');
+  log(stat);
+
+  const confirmed = await askYesNo(`Commit these changes to ${MIGRATION_BRANCH}? (y/N) `);
+  if (!confirmed) {
+    log('Not committed.');
+    rollback();
+    return;
+  }
+
+  try {
+    commitMigration(root, undefined, COMMIT_MESSAGE_OXFMT);
+  } catch {
+    log(`The commit was rejected (see the output above). The changes are still staged on ${MIGRATION_BRANCH}.`);
+    log('Fix the cause and run `git commit`, or `git commit --no-verify` if a hook is what blocked it.');
+    process.exitCode = 1;
+    return;
+  }
+
+  log('Committed. Before you merge:');
+  log('  1. Format the codebase with `npx oxfmt` and commit that separately.');
+  log('  2. Switch this project\'s checks to oxfmt in the Hookify dashboard, then `hookify sync`.');
+  log('  3. Prettier is left installed — remove it once you are happy with the result.');
+  log('Then publish the branch:');
+  log(`  git push -u origin ${MIGRATION_BRANCH}`);
 }
 
 const command = process.argv[2];
+const subcommand = process.argv[3];
 
 if (command === 'sync') {
   await sync();
-} else if (command === 'migrate') {
-  await migrate();
 } else if (command === 'analyze') {
   await runAnalyze();
+} else if (command === 'migrate') {
+  if (subcommand === 'oxfmt') {
+    await migrateOxfmt();
+  } else if (!subcommand) {
+    await migrate();
+  } else {
+    log(`Unknown migrate target: ${subcommand}`);
+    log('Usage: hookify migrate oxfmt');
+    process.exitCode = 1;
+  }
 } else {
-  console.log('Usage: hookify sync | hookify migrate | hookify analyze');
+  console.log('Usage: hookify sync | hookify analyze | hookify migrate oxfmt');
   process.exitCode = command ? 1 : 0;
 }
