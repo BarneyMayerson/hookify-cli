@@ -59,7 +59,7 @@ export const OXC_PACKAGES = ['oxlint', 'oxfmt'];
 
 const ORGANIZE_IMPORTS_PLUGIN = 'prettier-plugin-organize-imports';
 
-const PRETTIER_CONFIG_FILES = [
+export const PRETTIER_CONFIG_FILES = [
   '.prettierrc',
   '.prettierrc.json',
   '.prettierrc.json5',

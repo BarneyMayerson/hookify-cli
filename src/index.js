@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
+import { analyze } from './analyze.js';
 import { installHook, removeManagedHook, clearManagedHooks, HOOK_TYPES } from './hooks.js';
 import { resolveManifest, clearCache } from './cache.js';
 import { resolveGitDir, repoRoot, detectMonorepo } from './repo.js';
@@ -293,13 +294,108 @@ async function migrate() {
   log('(Hookify will be able to open the PR for you automatically in a future version.)');
 }
 
+function formatRelative(isoDate) {
+  if (!isoDate) return null;
+
+  const then = new Date(isoDate);
+  const now = new Date();
+  const diffMs = now - then;
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+
+  if (diffDays < 1) return 'today';
+  if (diffDays === 1) return 'yesterday';
+  if (diffDays < 30) return `${diffDays} days ago`;
+  if (diffDays < 365) {
+    const months = Math.floor(diffDays / 30);
+    return months === 1 ? '1 month ago' : `${months} months ago`;
+  }
+
+  const years = Math.floor(diffDays / 365);
+  return years === 1 ? '1 year ago' : `${years} years ago`;
+}
+
+function printAnalyze(result) {
+  log(`Package manager: ${result.packageManager}`);
+
+  for (const tool of ['eslint', 'prettier']) {
+    const data = result[tool];
+    log('');
+    log(tool === 'eslint' ? 'ESLint' : 'Prettier');
+
+    if (data.configs.length === 0 && !data.declared && !data.packageJsonConfig) {
+      log('  Not found.');
+      continue;
+    }
+
+    if (data.configs.length > 0) {
+      log(`  Config: ${data.configs.join(', ')}`);
+    } else if (data.packageJsonConfig) {
+      log('  Config: in package.json');
+    } else {
+      log('  Config: none');
+    }
+
+    log(`  Declared in package.json: ${data.declared ? 'yes' : 'no'}`);
+
+    if (data.references.any) {
+      log(`  References: ${data.references.details.join(', ')}`);
+    } else {
+      log('  References: none found (scripts, CI, hooks, editor settings)');
+    }
+
+    if (data.lastChanged) {
+      const date = data.lastChanged.slice(0, 10);
+      const relative = formatRelative(data.lastChanged);
+      log(`  Last changed: ${date} (${relative})`);
+    }
+
+    if (data.probablyUnused) {
+      log('  Conclusion: probably unused');
+    } else if (data.references.any) {
+      log('  Conclusion: appears to be in use');
+    } else if (data.configs.length > 0 || data.packageJsonConfig) {
+      log('  Conclusion: config exists, but no clear references found');
+    }
+  }
+
+  log('');
+  log('OXC');
+  log(`  oxlint: ${result.oxc.oxlint ? 'found' : 'not found'}`);
+  log(`  oxfmt: ${result.oxc.oxfmt ? 'found' : 'not found'}`);
+  if (result.oxc.vitePlus) log('  vite-plus: found');
+
+  log('');
+  if (result.prettier.configs.length > 0 && !result.oxc.oxfmt) {
+    log('Formatter looks migratable. You can try: hookify migrate oxfmt');
+  }
+  if (result.eslint.configs.length > 0) {
+    log('Linter: migrate manually if desired:');
+    log('  npx @oxlint/migrate eslint.config.js');
+    log('  Warning: this often produces a large config and skips many rules.');
+  }
+}
+
+async function runAnalyze() {
+  const root = repoRoot();
+  if (!root) {
+    log('Not a git repository. Run this inside your project.');
+    process.exitCode = 1;
+    return;
+  }
+
+  const result = analyze(root);
+  printAnalyze(result);
+}
+
 const command = process.argv[2];
 
 if (command === 'sync') {
   await sync();
 } else if (command === 'migrate') {
   await migrate();
+} else if (command === 'analyze') {
+  await runAnalyze();
 } else {
-  console.log('Usage: hookify sync | hookify migrate');
+  console.log('Usage: hookify sync | hookify migrate | hookify analyze');
   process.exitCode = command ? 1 : 0;
 }
