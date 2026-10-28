@@ -13,7 +13,6 @@ import {
   currentBranchExists,
   currentRef,
   createMigrationBranch,
-  runEslintMigration,
   runPrettierMigration,
   usedOrganizeImports,
   enableSortImports,
@@ -23,7 +22,6 @@ import {
   stagedStat,
   commitMigration,
   rollbackMigration,
-  COMMIT_MESSAGE,
   COMMIT_MESSAGE_OXFMT,
 } from './migrate.js';
 import { collectFacts, evaluate, renderReport } from './analyze.js';
@@ -145,160 +143,6 @@ async function runAnalyze() {
   for (const line of lines) {
     log(line);
   }
-}
-
-/**
- * @deprecated Use `hookify migrate oxfmt` instead.
- */
-async function migrate() {
-  log('Warning: `hookify migrate` is deprecated.');
-  log('Use `hookify migrate oxfmt` for the formatter.');
-  log('For the linter, run `npx @oxlint/migrate` manually and review the result.');
-  log('');
-
-  const root = repoRoot();
-
-  if (!root) {
-    log('Not a git repository. Run this inside your project.');
-    process.exitCode = 1;
-    return;
-  }
-
-  if (!isWorkingTreeClean(root)) {
-    log('Working tree has uncommitted changes. Commit or stash them before migrating.');
-    process.exitCode = 1;
-    return;
-  }
-
-  if (currentBranchExists(root, MIGRATION_BRANCH)) {
-    log(`Branch ${MIGRATION_BRANCH} already exists. Delete it or finish that migration first.`);
-    process.exitCode = 1;
-    return;
-  }
-
-  if (!existsSync(join(root, 'eslint.config.js'))) {
-    log('No eslint.config.js found — only the flat config format is supported for now.');
-    process.exitCode = 1;
-    return;
-  }
-
-  if (!existsSync(join(root, 'package.json'))) {
-    log('No package.json found — oxlint and oxfmt need somewhere to be installed.');
-    process.exitCode = 1;
-    return;
-  }
-
-  const originalRef = currentRef(root);
-
-  const rollback = () => {
-    try {
-      rollbackMigration(root, originalRef);
-      log(`Rolled back: back on ${originalRef}, ${MIGRATION_BRANCH} removed.`);
-      if (!isWorkingTreeClean(root)) {
-        log('Note: some other changes in the working tree were left untouched (see `git status`).');
-      }
-    } catch (error) {
-      log(`Automatic rollback failed: ${error.message}`);
-      log(`Clean up by hand: git reset --hard && git checkout ${originalRef} && git branch -D ${MIGRATION_BRANCH}`);
-    }
-  };
-
-  log(`Creating branch ${MIGRATION_BRANCH}...`);
-  createMigrationBranch(root);
-
-  log('Running @oxlint/migrate...');
-  try {
-    log(runEslintMigration(root).trim());
-  } catch (error) {
-    log(`ESLint migration failed: ${error.message}`);
-    rollback();
-    process.exitCode = 1;
-    return;
-  }
-
-  log('Running oxfmt --migrate prettier...');
-  try {
-    log(runPrettierMigration(root).trim());
-  } catch (error) {
-    log(`Prettier migration failed: ${error.message}`);
-    rollback();
-    process.exitCode = 1;
-    return;
-  }
-
-  if (usedOrganizeImports(root)) {
-    const result = enableSortImports(root);
-    if (result === 'enabled') {
-      log('prettier-plugin-organize-imports was in use — enabled oxfmt "sortImports" to keep imports sorted.');
-    } else if (result !== 'already-set') {
-      log(`Could not enable "sortImports" automatically (${result} .oxfmtrc.json) — add \`"sortImports": true\` yourself.`);
-    }
-  }
-
-  try {
-    const { installed, manager } = installOxcPackages(root);
-    if (installed.length > 0) {
-      log(`Installed ${installed.join(' + ')} as devDependencies (${manager}).`);
-    } else {
-      log('oxlint and oxfmt are already installed.');
-    }
-  } catch (error) {
-    log(`Installing oxlint/oxfmt failed: ${error.message}`);
-    rollback();
-    process.exitCode = 1;
-    return;
-  }
-
-  try {
-    formatGeneratedConfigs(root);
-  } catch (error) {
-    log(`Could not format the generated config files (${error.message}) — run \`npx oxfmt\` on them.`);
-  }
-
-  let stat;
-  try {
-    stageMigrationFiles(root);
-    stat = stagedStat(root).trim();
-  } catch (error) {
-    log(`Could not stage the migration changes: ${error.message}`);
-    rollback();
-    process.exitCode = 1;
-    return;
-  }
-
-  if (!stat) {
-    log('The migration tools changed nothing — nothing to commit.');
-    rollback();
-    return;
-  }
-
-  log('--- Changes (staged) ---');
-  log(stat);
-
-  const confirmed = await askYesNo(`Commit these changes to ${MIGRATION_BRANCH}? (y/N) `);
-  if (!confirmed) {
-    log('Not committed.');
-    rollback();
-    return;
-  }
-
-  try {
-    commitMigration(root, undefined, COMMIT_MESSAGE);
-  } catch {
-    log(`The commit was rejected (see the output above). The changes are still staged on ${MIGRATION_BRANCH}.`);
-    log('Fix the cause and run `git commit`, or `git commit --no-verify` if a hook is what blocked it.');
-    process.exitCode = 1;
-    return;
-  }
-
-  log('Committed. Before you merge:');
-  log('  1. Format the codebase with `npx oxfmt` and commit that separately — your formatting may');
-  log('     shift slightly (imports can be reordered if sortImports is on).');
-  log('  2. Switch this project\'s checks to oxlint/oxfmt in the Hookify dashboard, then `hookify sync`.');
-  log('  3. ESLint and Prettier are left installed — remove them once you are happy with the result.');
-  log('Then publish the branch:');
-  log(`  git push -u origin ${MIGRATION_BRANCH}`);
-  log('(Hookify will be able to open the PR for you automatically in a future version.)');
 }
 
 async function migrateOxfmt() {
@@ -436,16 +280,11 @@ if (command === 'sync') {
   await sync();
 } else if (command === 'analyze') {
   await runAnalyze();
+} else if (command === 'migrate' && subcommand === 'oxfmt') {
+  await migrateOxfmt();
 } else if (command === 'migrate') {
-  if (subcommand === 'oxfmt') {
-    await migrateOxfmt();
-  } else if (!subcommand) {
-    await migrate();
-  } else {
-    log(`Unknown migrate target: ${subcommand}`);
-    log('Usage: hookify migrate oxfmt');
-    process.exitCode = 1;
-  }
+  log('Usage: hookify migrate oxfmt');
+  process.exitCode = 1;
 } else {
   console.log('Usage: hookify sync | hookify analyze | hookify migrate oxfmt');
   process.exitCode = command ? 1 : 0;

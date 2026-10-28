@@ -9,22 +9,18 @@ import {
   currentBranchExists,
   currentRef,
   createMigrationBranch,
-  runEslintMigration,
   runPrettierMigration,
   stageMigrationFiles,
   stagedStat,
-  commitMigration,
   rollbackMigration,
   usedOrganizeImports,
   enableSortImports,
   detectPackageManager,
   installCommand,
-  missingPackages,
   installOxcPackages,
   formatGeneratedConfigs,
   MIGRATION_FILES,
   MIGRATION_BRANCH,
-  COMMIT_MESSAGE,
 } from '../src/migrate.js';
 
 function fakeExec(responses = {}) {
@@ -85,16 +81,11 @@ describe('currentRef', () => {
   });
 });
 
-describe('migration step runners', () => {
+describe('prettier migration', () => {
   test('createMigrationBranch checks out the expected branch name', () => {
     const exec = fakeExec();
     createMigrationBranch('/repo', exec);
     assert.deepEqual(exec.calls, [['git', 'checkout', '-b', MIGRATION_BRANCH]]);
-  });
-
-  test('runEslintMigration invokes @oxlint/migrate on eslint.config.js', () => {
-    const exec = fakeExec({ 'npx --yes @oxlint/migrate eslint.config.js': 'Migrated 42 rules' });
-    assert.equal(runEslintMigration('/repo', exec), 'Migrated 42 rules');
   });
 
   test('runPrettierMigration invokes oxfmt --migrate prettier', () => {
@@ -146,12 +137,6 @@ describe('reviewing and committing', () => {
     const exec = fakeExec({ 'git diff --cached --stat': ' .oxlintrc.json | 60 ++++\n' });
     assert.equal(stagedStat('/repo', exec), ' .oxlintrc.json | 60 ++++\n');
     assert.deepEqual(exec.calls, [['git', 'diff', '--cached', '--stat']]);
-  });
-
-  test('commitMigration only commits — staging is a separate, earlier step', () => {
-    const exec = fakeExec();
-    commitMigration('/repo', exec);
-    assert.deepEqual(exec.calls, [['git', 'commit', '-m', COMMIT_MESSAGE]]);
   });
 });
 
@@ -280,7 +265,7 @@ describe('installCommand', () => {
 });
 
 describe('installOxcPackages', () => {
-  test('installs both packages with the detected manager', () => {
+  test('installs requested packages with the detected manager', () => {
     const dir = tempProject({ 'package.json': {}, 'package-lock.json': '{}' });
     const exec = fakeExec();
 

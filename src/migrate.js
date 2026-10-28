@@ -3,7 +3,6 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const MIGRATION_BRANCH = 'hookify/migrate-to-oxc';
-export const COMMIT_MESSAGE = 'chore: migrate ESLint + Prettier config to OXC (oxlint/oxfmt)';
 export const COMMIT_MESSAGE_OXFMT = 'chore: migrate Prettier config to oxfmt';
 
 /**
@@ -43,13 +42,6 @@ export function currentRef(cwd, exec = execFileSync) {
 
 export function createMigrationBranch(cwd, exec = execFileSync) {
   exec('git', ['checkout', '-b', MIGRATION_BRANCH], { cwd, encoding: 'utf8' });
-}
-
-// --yes on the npx calls only auto-confirms installing the migration
-// tool itself if it isn't cached locally — the separate commit
-// confirmation is a distinct prompt, not skipped by this.
-export function runEslintMigration(cwd, exec = execFileSync) {
-  return exec('npx', ['--yes', '@oxlint/migrate', 'eslint.config.js'], { cwd, encoding: 'utf8' });
 }
 
 export function runPrettierMigration(cwd, exec = execFileSync) {
@@ -257,7 +249,7 @@ export function stagedStat(cwd, exec = execFileSync) {
 
 // stdio is inherited so the output of any pre-commit hook is visible —
 // a rejected commit is otherwise a silent, confusing failure.
-export function commitMigration(cwd, exec = execFileSync, message = COMMIT_MESSAGE) {
+export function commitMigration(cwd, exec = execFileSync, message) {
   exec('git', ['commit', '-m', message], { cwd, stdio: 'inherit' });
 }
 

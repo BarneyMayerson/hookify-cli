@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/hookify-cli.svg)](https://www.npmjs.com/package/hookify-cli)
 [![license](https://img.shields.io/npm/l/hookify-cli.svg)](LICENSE)
 
-Zero-config CLI client for [Hookify](https://github.com/BarneyMayerson/hookify). Fetch and update local `.git/hooks` with a single command — and, when you're ready, migrate an existing ESLint + Prettier setup to OXC.
+Zero-config CLI client for [Hookify](https://github.com/BarneyMayerson/hookify). Fetch and update local `.git/hooks` with a single command. When you're ready, it can also help you migrate a Prettier setup to oxfmt.
 
 ## Install
 
@@ -33,30 +33,48 @@ What it does, specifically:
 - **Notices a dead token.** If the API answers `401` (the token was revoked, or the project was deleted in the dashboard), `sync` does *not* fall back to the cache — that would mean silently running stale checks for a project that no longer exists. Instead it removes the hooks it installed (only the ones carrying its marker; hooks it doesn't own are never touched), clears its cache, tells you what happened, and exits with a non-zero status.
 - Refuses to run in a monorepo (multiple `package.json`/`composer.json` in one repository) rather than silently doing the wrong thing — this is a known limitation, not an oversight.
 
-## `migrate` — move an existing project to OXC
+## `analyze` — see what is actually used
 
 ```bash
-npx hookify-cli migrate
+npx hookify-cli analyze
 ```
 
-For a repo with a flat `eslint.config.js`, this does the whole move to [oxlint](https://oxc.rs) and oxfmt on a new local branch (`hookify/migrate-to-oxc`), step by step:
+Read-only. It looks at your repository and reports what it finds about ESLint, Prettier and OXC tooling, with evidence:
 
-1. Runs [`@oxlint/migrate`](https://www.npmjs.com/package/@oxlint/migrate) on your ESLint config and writes `.oxlintrc.json`. Rules with no oxlint equivalent (many `vue/*` rules, for example) are reported as skipped — review that list.
-2. Runs `oxfmt --migrate prettier` and writes `.oxfmtrc.json` (options, overrides, `.prettierignore` patterns, Tailwind plugin settings).
-3. If your Prettier config used `prettier-plugin-organize-imports` — which oxfmt can't load — turns on oxfmt's built-in `sortImports` so imports stay sorted. Its algorithm is similar to `eslint-plugin-perfectionist`, not TypeScript's `organizeImports`, so some imports may be reordered. An explicit `sortImports` already in the config is left alone.
-4. Installs `oxlint` and `oxfmt` as devDependencies, using your package manager (read from the `packageManager` field or your lockfile: npm, pnpm, yarn or bun). Packages you already depend on are skipped. This runs your package manager for real, including any lifecycle scripts your project defines.
-5. Formats the two generated config files.
-6. Shows exactly what will be committed (the staged changes), and — only if you confirm — commits it.
+- Which config files exist and when they were last changed.
+- Whether anything in the repo actually runs them (package.json scripts, lint-staged, CI workflows, Husky, git hooks, editor settings).
+- Which OXC tools are already present (including `vite-plus` and `.oxfmtrc.jsonc`).
+- Clear suggestions: migrate, remove, or leave alone.
 
-**What it never does:** push, open a pull request, remove ESLint or Prettier, edit your `package.json` scripts, or reformat your codebase. Do the last one yourself, as a separate commit:
+It never writes files, never installs anything, and never talks to the network. "Probably unused" is a prompt to verify, not a verdict — global editor settings and other repositories' CI are invisible to it.
+
+## `migrate oxfmt` — move Prettier to oxfmt
+
+```bash
+npx hookify-cli migrate oxfmt
+```
+
+For a repository that uses Prettier, this migrates the formatter to [oxfmt](https://oxc.rs) on a new local branch (`hookify/migrate-to-oxc`):
+
+1. Runs `oxfmt --migrate prettier` and writes `.oxfmtrc.json` (options, overrides, `.prettierignore` patterns, Tailwind plugin settings).
+2. If your Prettier config used `prettier-plugin-organize-imports` — which oxfmt can't load — turns on oxfmt's built-in `sortImports` so imports stay sorted. Its algorithm is similar to `eslint-plugin-perfectionist`, not TypeScript's `organizeImports`, so some imports may be reordered. An explicit `sortImports` already in the config is left alone.
+3. Installs `oxfmt` as a devDependency, using your package manager (read from the `packageManager` field or your lockfile: npm, pnpm, yarn or bun). If it is already declared, it is skipped.
+4. Formats the generated config file.
+5. Shows exactly what will be committed (the staged changes), and — only if you confirm — commits it.
+
+**What it never does:** migrate ESLint, push, open a pull request, remove Prettier, edit your `package.json` scripts, or reformat your codebase. Do the last one yourself, as a separate commit:
 
 ```bash
 npx oxfmt
 ```
 
+### About the linter
+
+There is no `migrate oxlint` command. `@oxlint/migrate` often produces a large `.oxlintrc.json` and skips many rules (especially `vue/*` and other plugin rules). Automatic migration would create a false sense of completion. `analyze` will tell you when ESLint appears to be in use and point you at the upstream tool, but the decision and the review stay with you.
+
 ### Safe to abandon
 
-If you decline, a step fails, or the tools turn out to change nothing, `migrate` rolls back to where you started: you're back on your original branch, the migration branch is deleted, `package.json` and the lockfile are restored, and the generated files are removed. It only touches the files it can create itself (`.oxlintrc.json`, `.oxfmtrc.json`, `package.json` and the lockfiles) — anything else in your working tree is left alone, and it tells you if there is any. Packages it installed stay in `node_modules`; git doesn't track those.
+If you decline, a step fails, or the tools turn out to change nothing, `migrate oxfmt` rolls back to where you started: you're back on your original branch, the migration branch is deleted, `package.json` and the lockfile are restored, and the generated files are removed. It only touches the files it can create itself (`.oxfmtrc.json`, `package.json` and the lockfiles) — anything else in your working tree is left alone, and it tells you if there is any. Packages it installed stay in `node_modules`; git doesn't track those.
 
 If the commit itself is rejected (for example by a pre-commit hook), the work is *not* thrown away: it stays staged on the migration branch, and you're told how to proceed.
 
@@ -69,12 +87,12 @@ git push -u origin hookify/migrate-to-oxc
 Then, before merging:
 
 1. Run `npx oxfmt` and commit the result separately. oxfmt follows Prettier closely but not perfectly, so some files will change.
-2. In the Hookify dashboard, switch the project's checks from ESLint/Prettier to oxlint/oxfmt, then run `hookify sync`. Do this *after* step 1 — the oxfmt check covers the whole repository and would otherwise fail on every commit.
-3. Remove ESLint and Prettier once you're happy with the result.
+2. In the Hookify dashboard, switch the project's formatter check to oxfmt, then run `hookify sync`. Do this *after* step 1 — the oxfmt check covers the whole repository and would otherwise fail on every commit.
+3. Remove Prettier once you're happy with the result.
 
 (Opening the pull request automatically is on the roadmap — it needs a GitHub-scoped token the CLI doesn't hold today, so it's a separate piece of work rather than something bolted on half-safely.)
 
-**Requirements:** a clean working tree (untracked files included), and both `eslint.config.js` and `package.json` in the repository root. The legacy `.eslintrc*` format isn't supported yet.
+**Requirements:** a clean working tree (untracked files included) and a `package.json` in the repository root.
 
 ## Security notes
 
