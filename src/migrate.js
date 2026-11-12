@@ -1,6 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+
+// Capture stdout/stderr instead of letting child processes write straight to
+// the terminal: all user-facing output goes through output.js. On failure
+// execFileSync puts the captured stderr into error.message.
+const QUIET = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] };
 
 export const MIGRATION_BRANCH = 'hookify/migrate-to-oxc';
 export const COMMIT_MESSAGE_OXFMT = 'chore: migrate Prettier config to oxfmt';
@@ -41,11 +46,26 @@ export function currentRef(cwd, exec = execFileSync) {
 }
 
 export function createMigrationBranch(cwd, exec = execFileSync) {
-  exec('git', ['checkout', '-b', MIGRATION_BRANCH], { cwd, encoding: 'utf8' });
+  exec('git', ['checkout', '-b', MIGRATION_BRANCH], { cwd, ...QUIET });
 }
 
-export function runPrettierMigration(cwd, exec = execFileSync) {
-  return exec('npx', ['--yes', 'oxfmt@latest', '--migrate', 'prettier'], { cwd, encoding: 'utf8' });
+/**
+ * @returns {{stdout: string, stderr: string}} oxfmt reports what it could not
+ * migrate on stderr, so both streams are needed (execFileSync drops stderr on
+ * success, hence spawnSync).
+ */
+export function runPrettierMigration(cwd, run = spawnSync) {
+  const result = run('npx', ['--yes', 'oxfmt@latest', '--migrate', 'prettier'], {
+    cwd,
+    encoding: 'utf8',
+  });
+
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    throw new Error((result.stderr || result.stdout || `exit code ${result.status}`).trim());
+  }
+
+  return { stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 }
 
 export const OXC_PACKAGES = ['oxlint', 'oxfmt'];
@@ -185,7 +205,7 @@ export function installOxcPackages(root, exec = execFileSync, packages = OXC_PAC
 
   const manager = detectPackageManager(root);
   const [cmd, args] = installCommand(manager, missing);
-  exec(cmd, args, { cwd: root, stdio: 'inherit' });
+  exec(cmd, args, { cwd: root, ...QUIET });
 
   return { installed: missing, manager };
 }
@@ -202,7 +222,7 @@ export function formatGeneratedConfigs(root, exec = execFileSync) {
   const files = ['.oxfmtrc.json', '.oxlintrc.json'].filter((f) => existsSync(join(root, f)));
   if (files.length === 0) return [];
 
-  exec('npx', ['--no-install', 'oxfmt', ...files], { cwd: root, encoding: 'utf8' });
+  exec('npx', ['--no-install', 'oxfmt', ...files], { cwd: root, ...QUIET });
   return files;
 }
 
@@ -239,7 +259,7 @@ export function stageMigrationFiles(root, exec = execFileSync) {
     (file) => existsSync(join(root, file)) && !isGitIgnored(root, file, exec),
   );
 
-  if (paths.length > 0) exec('git', ['add', '--', ...paths], { cwd: root, encoding: 'utf8' });
+  if (paths.length > 0) exec('git', ['add', '--', ...paths], { cwd: root, ...QUIET });
   return paths;
 }
 
@@ -268,8 +288,8 @@ export function commitMigration(cwd, exec = execFileSync, message) {
  * tracked by git anyway.
  */
 export function rollbackMigration(cwd, originalRef, exec = execFileSync) {
-  exec('git', ['reset', '--hard', 'HEAD'], { cwd, encoding: 'utf8' });
-  exec('git', ['clean', '-f', '--', ...MIGRATION_FILES], { cwd, encoding: 'utf8' });
-  exec('git', ['checkout', originalRef], { cwd, encoding: 'utf8' });
-  exec('git', ['branch', '-D', MIGRATION_BRANCH], { cwd, encoding: 'utf8' });
+  exec('git', ['reset', '--hard', 'HEAD'], { cwd, ...QUIET });
+  exec('git', ['clean', '-f', '--', ...MIGRATION_FILES], { cwd, ...QUIET });
+  exec('git', ['checkout', originalRef], { cwd, ...QUIET });
+  exec('git', ['branch', '-D', MIGRATION_BRANCH], { cwd, ...QUIET });
 }

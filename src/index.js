@@ -39,6 +39,9 @@ function readToken() {
 }
 
 async function sync() {
+  setQuiet(process.argv.includes('--quiet') || process.argv.includes('-q'));
+  const verbose = process.argv.includes('--verbose') || process.argv.includes('-v');
+
   const gitDir = resolveGitDir();
   const root = repoRoot();
 
@@ -150,7 +153,7 @@ async function sync() {
 
 async function askYesNo(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = await rl.question(question);
+  const answer = await rl.question(`${c.cyan('?')} ${question} ${c.dim('(y/N)')} `);
   rl.close();
   return /^y(es)?$/i.test(answer.trim());
 }
@@ -177,25 +180,28 @@ async function migrateOxfmt() {
   const root = repoRoot();
 
   if (!root) {
-    log('Not a git repository. Run this inside your project.');
+    ui.fail('Not a git repository.', 'Run this command inside your project.');
     process.exitCode = 1;
     return;
   }
 
   if (!isWorkingTreeClean(root)) {
-    log('Working tree has uncommitted changes. Commit or stash them before migrating.');
+    ui.fail('Working tree has uncommitted changes.', 'Commit or stash them before migrating.');
     process.exitCode = 1;
     return;
   }
 
   if (currentBranchExists(root, MIGRATION_BRANCH)) {
-    log(`Branch ${MIGRATION_BRANCH} already exists. Delete it or finish that migration first.`);
+    ui.fail(
+      `Branch ${MIGRATION_BRANCH} already exists.`,
+      'Delete it or finish that migration first.',
+    );
     process.exitCode = 1;
     return;
   }
 
   if (!existsSync(join(root, 'package.json'))) {
-    log('No package.json found — oxfmt needs somewhere to be installed.');
+    ui.fail('No package.json found.', 'oxfmt needs somewhere to be installed.');
     process.exitCode = 1;
     return;
   }
@@ -205,24 +211,42 @@ async function migrateOxfmt() {
   const rollback = () => {
     try {
       rollbackMigration(root, originalRef);
-      log(`Rolled back: back on ${originalRef}, ${MIGRATION_BRANCH} removed.`);
+      ui.info(`Rolled back: back on ${originalRef}, ${MIGRATION_BRANCH} removed.`);
       if (!isWorkingTreeClean(root)) {
-        log('Note: some other changes in the working tree were left untouched (see `git status`).');
+        ui.warn('Other changes in the working tree were left untouched.', 'See `git status`.');
       }
     } catch (error) {
-      log(`Automatic rollback failed: ${error.message}`);
-      log(`Clean up by hand: git reset --hard && git checkout ${originalRef} && git branch -D ${MIGRATION_BRANCH}`);
+      ui.fail('Automatic rollback failed.', error.message);
+      ui.warn('Clean up by hand:');
+      ui.cmd(`git reset --hard && git checkout ${originalRef} && git branch -D ${MIGRATION_BRANCH}`);
     }
   };
 
-  log(`Creating branch ${MIGRATION_BRANCH}...`);
-  createMigrationBranch(root);
+  ui.heading('Hookify · migrate Prettier to oxfmt');
 
-  log('Running oxfmt --migrate prettier...');
+  createMigrationBranch(root);
+  ui.ok(`Created branch ${MIGRATION_BRANCH}`);
+
+  ui.working('Running oxfmt --migrate prettier');
   try {
-    log(runPrettierMigration(root).trim());
+    const { stdout, stderr } = runPrettierMigration(root);
+    ui.ok('Converted the Prettier config with oxfmt --migrate prettier');
+
+    // The generated configs are formatted further below, so drop that hint.
+    const report = stdout
+      .split('\n')
+      .filter((line) => line.trim() && !/may not be formatted yet/i.test(line));
+    if (report.length > 0) ui.detail(report);
+
+    // oxfmt reports what it could not migrate on stderr. Printed after the
+    // report so the warning doesn't run into it visually.
+    const notes = stderr
+      .split('\n')
+      .map((line) => line.trim().replace(/^-\s*/, ''))
+      .filter((line) => line && !/^please review:?$/i.test(line));
+    if (notes.length > 0) ui.warn('oxfmt could not migrate everything:', notes);
   } catch (error) {
-    log(`Prettier migration failed: ${error.message}`);
+    ui.fail('Prettier migration failed.', error.message);
     rollback();
     process.exitCode = 1;
     return;
@@ -231,21 +255,25 @@ async function migrateOxfmt() {
   if (usedOrganizeImports(root)) {
     const result = enableSortImports(root);
     if (result === 'enabled') {
-      log('prettier-plugin-organize-imports was in use — enabled oxfmt "sortImports" to keep imports sorted.');
+      ui.ok('Enabled oxfmt "sortImports"', 'prettier-plugin-organize-imports was in use.');
     } else if (result !== 'already-set') {
-      log(`Could not enable "sortImports" automatically (${result} .oxfmtrc.json) — add \`"sortImports": true\` yourself.`);
+      ui.warn(
+        `Could not enable "sortImports" automatically (${result} .oxfmtrc.json).`,
+        'Add `"sortImports": true` yourself.',
+      );
     }
   }
 
+  ui.working('Installing oxfmt');
   try {
     const { installed, manager } = installOxcPackages(root, undefined, ['oxfmt']);
     if (installed.length > 0) {
-      log(`Installed ${installed.join(' + ')} as devDependencies (${manager}).`);
+      ui.ok(`Installed ${installed.join(' + ')} as devDependencies ${c.dim(`(${manager})`)}`);
     } else {
-      log('oxfmt is already installed.');
+      ui.info('oxfmt is already installed');
     }
   } catch (error) {
-    log(`Installing oxfmt failed: ${error.message}`);
+    ui.fail('Installing oxfmt failed.', error.message);
     rollback();
     process.exitCode = 1;
     return;
@@ -254,32 +282,36 @@ async function migrateOxfmt() {
   try {
     formatGeneratedConfigs(root);
   } catch (error) {
-    log(`Could not format the generated config files (${error.message}) — run \`npx oxfmt\` on them.`);
+    ui.warn(
+      'Could not format the generated config files.',
+      `${error.message}. Run \`npx oxfmt\` on them.`,
+    );
   }
 
   let stat;
   try {
     stageMigrationFiles(root);
-    stat = stagedStat(root).trim();
+    stat = stagedStat(root).trimEnd();
   } catch (error) {
-    log(`Could not stage the migration changes: ${error.message}`);
+    ui.fail('Could not stage the migration changes.', error.message);
     rollback();
     process.exitCode = 1;
     return;
   }
 
   if (!stat) {
-    log('The migration tools changed nothing — nothing to commit.');
+    ui.info('The migration tools changed nothing, so there is nothing to commit.');
     rollback();
     return;
   }
 
-  log('--- Changes (staged) ---');
-  log(stat);
+  ui.section('Staged changes');
+  ui.block(stat);
+  console.log('');
 
-  const confirmed = await askYesNo(`Commit these changes to ${MIGRATION_BRANCH}? (y/N) `);
+  const confirmed = await askYesNo(`Commit these changes to ${MIGRATION_BRANCH}?`);
   if (!confirmed) {
-    log('Not committed.');
+    ui.info('Not committed.');
     rollback();
     return;
   }
@@ -287,25 +319,28 @@ async function migrateOxfmt() {
   try {
     commitMigration(root, undefined, COMMIT_MESSAGE_OXFMT);
   } catch {
-    log(`The commit was rejected (see the output above). The changes are still staged on ${MIGRATION_BRANCH}.`);
-    log('Fix the cause and run `git commit`, or `git commit --no-verify` if a hook is what blocked it.');
+    ui.fail('The commit was rejected (see the output above).', [
+      `The changes are still staged on ${MIGRATION_BRANCH}.`,
+      'Fix the cause and run `git commit`, or `git commit --no-verify` if a hook blocked it.',
+    ]);
     process.exitCode = 1;
     return;
   }
 
-  log('Committed. Before you merge:');
-  log('  1. Format the codebase with `npx oxfmt` and commit that separately.');
-  log('  2. Switch this project\'s checks to oxfmt in the Hookify dashboard, then `hookify sync`.');
-  log('  3. Prettier is left installed — remove it once you are happy with the result.');
-  log('Then publish the branch:');
-  log(`  git push -u origin ${MIGRATION_BRANCH}`);
+  ui.ok(`Committed to ${MIGRATION_BRANCH}`);
+
+  ui.section('Before you merge');
+  ui.step(1, 'Format the codebase with `npx oxfmt` and commit that separately.');
+  ui.step(2, "Switch this project's checks to oxfmt in the Hookify dashboard, then run `npx hookify-cli sync`.");
+  ui.step(3, 'Prettier is still installed. Remove it once you are happy with the result.');
+
+  ui.section('Then publish the branch');
+  ui.cmd(`git push -u origin ${MIGRATION_BRANCH}`);
 }
+
 
 const command = process.argv[2];
 const subcommand = process.argv[3];
-
-setQuiet(process.argv.includes('--quiet') || process.argv.includes('-q'));
-const verbose = process.argv.includes('--verbose') || process.argv.includes('-v');
 
 if (command === 'sync') {
   await sync();
