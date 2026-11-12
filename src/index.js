@@ -25,11 +25,14 @@ import {
   COMMIT_MESSAGE_OXFMT,
 } from './migrate.js';
 import { collectFacts, evaluate, renderReport } from './analyze.js';
+import { ui, c, setQuiet, plural, hostOf, webUrlOf } from './output.js';
 
 const SUPPORTED_SCHEMA_VERSION = 1;
-const DEFAULT_API = 'https://hookify.dev/api/v1';
+const DEFAULT_API = 'https://hookify.to/api/v1';
 
 const log = (msg) => console.log(`[Hookify] ${msg}`);
+
+const checkLabel = (check) => check.label ?? check.id;
 
 function readToken() {
   return process.env.HOOKIFY_TOKEN ?? null;
@@ -40,84 +43,109 @@ async function sync() {
   const root = repoRoot();
 
   if (!gitDir || !root) {
-    log('Not a git repository. Run this inside your project.');
+    ui.fail('Not a git repository.', 'Run this command inside your project.');
     process.exitCode = 1;
     return;
   }
 
   const nested = detectMonorepo(root);
   if (nested.length > 0) {
-    log(`Monorepo detected (${nested.length} nested manifests) — not supported yet.`);
-    log('v1.0 assumes a single root composer.json/package.json. See roadmap.');
-    process.exitCode = 1;
-    return;
-  }
-
-  const token = readToken();
-  if (!token) {
-    log('Missing HOOKIFY_TOKEN. Get it from your project page.');
-    process.exitCode = 1;
-    return;
-  }
-
-  const apiBase = process.env.HOOKIFY_API ?? DEFAULT_API;
-  const { manifest, source, error } = await resolveManifest(gitDir, () =>
-    fetchManifest(apiBase, token),
-  );
-
-  if (error instanceof UnauthorizedError) {
-    log('This project token is no longer valid — it may have been revoked or the project deleted.');
-    const removed = clearManagedHooks(gitDir, HOOK_TYPES);
-    clearCache(gitDir);
-    if (removed.length > 0) {
-      log(`Removed the Hookify-managed hook(s): ${removed.join(', ')}.`);
-    }
-    log('Get a fresh HOOKIFY_TOKEN from the project page if it still exists.');
-    process.exitCode = 1;
-    return;
-  }
-
-  if (source === 'none') {
-    log('First-time setup requires internet. Skipping checks.');
-    if (error) log(`Reason: ${error.message}`);
-    return;
-  }
-
-  if (source === 'cache' && error) {
-    log(`Offline — using last cached config. Reason: ${error.message}`);
-  }
-
-  if (manifest.schema_version !== SUPPORTED_SCHEMA_VERSION) {
-    log(
-      `Manifest schema v${manifest.schema_version} is not supported by this CLI ` +
-        `(expects v${SUPPORTED_SCHEMA_VERSION}). Please update.`,
+    ui.fail(
+      `Monorepo detected (${plural(nested.length, 'nested manifest')}), not supported yet.`,
+      'v1.0 assumes a single root composer.json/package.json. See roadmap.',
     );
     process.exitCode = 1;
     return;
   }
 
-  let installedAny = false;
+  const apiBase = process.env.HOOKIFY_API ?? DEFAULT_API;
+  const webUrl = webUrlOf(apiBase);
+
+  const token = readToken();
+  if (!token) {
+    ui.fail('HOOKIFY_TOKEN is not set.', `Copy it from your project page: ${webUrl}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  const { manifest, source, error } = await resolveManifest(gitDir, () =>
+    fetchManifest(apiBase, token),
+  );
+
+  if (error instanceof UnauthorizedError) {
+    ui.fail(
+      'This project token is no longer valid.',
+      'It may have been revoked, or the project was deleted.',
+    );
+    const removed = clearManagedHooks(gitDir, HOOK_TYPES);
+    clearCache(gitDir);
+    if (removed.length > 0) {
+      ui.info(`Removed the Hookify-managed hooks: ${removed.join(', ')}`);
+    }
+    ui.warn(`If the project still exists, get a fresh HOOKIFY_TOKEN: ${webUrl}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  if (source === 'none') {
+    ui.warn('First-time setup requires internet. Skipping checks.', error && `Reason: ${error.message}`);
+    return;
+  }
+
+  if (manifest.schema_version !== SUPPORTED_SCHEMA_VERSION) {
+    ui.fail(
+      `Config schema v${manifest.schema_version} is not supported by this CLI (expects v${SUPPORTED_SCHEMA_VERSION}).`,
+      'Update with: npx hookify-cli@latest sync',
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  ui.heading(`Hookify · ${manifest.project.name}`);
+
+  if (source === 'cache' && error) {
+    ui.warn('Offline, using the last cached config.', `Reason: ${error.message}`);
+  } else {
+    ui.ok(`Config fetched from ${hostOf(apiBase)}`);
+  }
+
+  const installed = [];
 
   for (const hookName of HOOK_TYPES) {
     const checks = manifest.hooks[hookName] ?? [];
 
     if (checks.length > 0) {
-      installedAny = true;
-      const { action, backupPath } = installHook(gitDir, hookName, manifest.project.name, checks);
+      let result;
 
-      if (action === 'backup-and-replace') {
-        log(`An existing ${hookName} hook was backed up to ${backupPath}`);
+      try {
+        result = installHook(gitDir, hookName, manifest.project.name, checks);
+      } catch (err) {
+        ui.fail(`Could not install the ${hookName} hook.`, err.message);
+        process.exitCode = 1;
+        return;
       }
 
-      log(`${hookName} hook installed (${checks.length} checks).`);
-    } else if (removeManagedHook(gitDir, hookName)) {
-      log(`${hookName} hook removed (0 checks enabled).`);
+      if (result.action === 'backup-and-replace') {
+        ui.warn(`An existing ${hookName} hook was backed up.`, result.backupPath);
+      }
+
+      ui.ok(`${hookName} hook installed ${c.dim(`(${plural(checks.length, 'check')})`)}`);
+      for (const check of checks) {
+        ui.item(verbose ? `${checkLabel(check)} ${c.dim(check.run)}` : checkLabel(check));
+      }
+      installed.push(hookName);
     }
   }
 
-  if (!installedAny) {
-    log('No checks enabled for this project.');
+  if (installed.length === 0) {
+    ui.warn(
+      'No checks are enabled for this project.',
+      `Open the project Settings (${webUrl}), enable checks, then run sync again.`,
+    );
+    return;
   }
+
+  ui.done(`${plural(installed.length, 'hook')} active.`);
 }
 
 async function askYesNo(question) {
@@ -276,6 +304,9 @@ async function migrateOxfmt() {
 const command = process.argv[2];
 const subcommand = process.argv[3];
 
+setQuiet(process.argv.includes('--quiet') || process.argv.includes('-q'));
+const verbose = process.argv.includes('--verbose') || process.argv.includes('-v');
+
 if (command === 'sync') {
   await sync();
 } else if (command === 'analyze') {
@@ -286,6 +317,6 @@ if (command === 'sync') {
   log('Usage: hookify migrate oxfmt');
   process.exitCode = 1;
 } else {
-  console.log('Usage: hookify sync | hookify analyze | hookify migrate oxfmt');
+  console.log('Usage: hookify sync [--quiet|--verbose] | hookify analyze | hookify migrate oxfmt');
   process.exitCode = command ? 1 : 0;
 }
