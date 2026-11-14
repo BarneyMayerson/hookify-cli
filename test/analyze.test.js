@@ -31,6 +31,8 @@ function fakeExec(responses = {}) {
   };
 }
 
+const plain = (lines) => lines.join('\n').replace(/\x1b\[[0-9;]*m/g, '');
+
 describe('usageVerdict', () => {
   test('returns in-use when there is strong evidence', () => {
     assert.equal(usageVerdict([{ strength: 'strong' }]), 'in-use');
@@ -124,13 +126,12 @@ describe('renderReport', () => {
     };
     const findings = evaluate(facts);
 
-    const lines = renderReport(facts, findings);
-    const text = lines.join('\n');
+    const text = plain(renderReport(facts, findings));
 
-    assert.match(text, /Package manager: npm/);
-    assert.match(text, /ESLint\n  not found/);
-    assert.match(text, /Prettier\n  not found/);
-    assert.match(text, /OXC \(oxlint \/ oxfmt\)\n  not found/);
+    assert.match(text, /package manager npm/);
+    assert.match(text, /ESLint · not found/);
+    assert.match(text, /Prettier · not found/);
+    assert.match(text, /OXC · not found/);
   });
 
   test('shows last changed date and verdict', () => {
@@ -147,11 +148,11 @@ describe('renderReport', () => {
     };
     const findings = evaluate(facts);
 
-    const text = renderReport(facts, findings).join('\n');
+    const text = plain(renderReport(facts, findings));
 
-    assert.match(text, /config:    eslint\.config\.js — last changed 2026-01-09/);
-    assert.match(text, /verdict:   in use/);
-    assert.match(text, /package\.json script "lint"/);
+    assert.match(text, /config\s+eslint\.config\.js \(changed 2026-01-09/);
+    assert.match(text, /ESLint · in use/);
+    assert.match(text, /usage\s+package\.json script "lint"/);
   });
 });
 

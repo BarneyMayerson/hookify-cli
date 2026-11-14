@@ -81,7 +81,7 @@ describe('installHook', () => {
     assert.equal(backups.length, 0);
   });
 
-  test('writes an executable hook', () => {
+  test('writes a shell hook', () => {
     const gitDir = tempGitDir();
     installHook(gitDir, 'pre-commit', 'Acme', checks);
 

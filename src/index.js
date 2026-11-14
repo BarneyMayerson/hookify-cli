@@ -23,6 +23,7 @@ import {
   commitMigration,
   rollbackMigration,
   COMMIT_MESSAGE_OXFMT,
+  detectPackageManager
 } from './migrate.js';
 import { collectFacts, evaluate, renderReport } from './analyze.js';
 import { ui, c, setQuiet, plural, hostOf, webUrlOf } from './output.js';
@@ -113,6 +114,7 @@ async function sync() {
   }
 
   const installed = [];
+  const packageManager = detectPackageManager(root);
 
   for (const hookName of HOOK_TYPES) {
     const checks = manifest.hooks[hookName] ?? [];
@@ -121,7 +123,7 @@ async function sync() {
       let result;
 
       try {
-        result = installHook(gitDir, hookName, manifest.project.name, checks);
+        result = installHook(gitDir, hookName, manifest.project.name, checks, { packageManager });
       } catch (err) {
         ui.fail(`Could not install the ${hookName} hook.`, err.message);
         process.exitCode = 1;
@@ -161,7 +163,7 @@ async function askYesNo(question) {
 async function runAnalyze() {
   const root = repoRoot();
   if (!root) {
-    log('Not a git repository. Run this inside your project.');
+    ui.fail('Not a git repository.', 'Run this command inside your project.');
     process.exitCode = 1;
     return;
   }
@@ -169,10 +171,31 @@ async function runAnalyze() {
   const gitDir = resolveGitDir();
   const facts = collectFacts(root, { gitDir });
   const findings = evaluate(facts);
-  const lines = renderReport(facts, findings);
+  const width = Math.min(process.stdout.columns || 80, 100);
 
-  for (const line of lines) {
-    log(line);
+  ui.heading('Hookify · analyze');
+  console.log('');
+  async function runAnalyze() {
+    const root = repoRoot();
+    if (!root) {
+      ui.fail('Not a git repository.', 'Run this command inside your project.');
+      process.exitCode = 1;
+      return;
+    }
+
+    const gitDir = resolveGitDir();
+    const facts = collectFacts(root, { gitDir });
+    const findings = evaluate(facts);
+    const width = Math.min(process.stdout.columns || 80, 100);
+
+    ui.heading('Hookify · analyze');
+    console.log('');
+    for (const line of renderReport(facts, findings, { width })) {
+      console.log(line);
+    }
+  }
+  for (const line of renderReport(facts, findings, { width })) {
+    console.log(line);
   }
 }
 

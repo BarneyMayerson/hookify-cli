@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { detectPackageManager, PRETTIER_CONFIG_FILES, readPackageJson } from './migrate.js';
 import { HOOKIFY_MARKER } from './hooks.js';
+import { c } from './output.js';
 
 /**
  * `hookify analyze` — read-only. It looks at what is in the repository and
@@ -14,21 +15,6 @@ import { HOOKIFY_MARKER } from './hooks.js';
  *   evaluate()      pure: facts in, findings out
  *   renderReport()  pure: findings in, lines of text out
  */
-
-const useColor = process.stdout.isTTY;
-
-const COLORS = {
-  warn: '\x1b[33m', // ellow
-  info: '\x1b[36m', // blue
-  reset: '\x1b[0m',
-};
-
-function colorize(level, text) {
-  if (!useColor) return text;
-  const color = COLORS[level] ?? '';
-  return `${color}${text}${COLORS.reset}`;
-}
-
 const ESLINT_CONFIG_FILES = [
   'eslint.config.js',
   'eslint.config.mjs',
@@ -271,6 +257,13 @@ function tidyList(items) {
   return items.join(', ');
 }
 
+function installHint(manager, packages) {
+  const prefix =
+    { npm: 'npm install -D', pnpm: 'pnpm add -D', yarn: 'yarn add -D', bun: 'bun add -d' }[manager] ??
+    'npm install -D';
+  return `${prefix} ${packages.join(' ')}`;
+}
+
 /** Pure: turns facts into per-tool findings and a list of suggestions. */
 export function evaluate(facts) {
   const eslint = {
@@ -362,15 +355,15 @@ export function evaluate(facts) {
       const missing = hook.runs.filter((tool) => !facts.binaries[tool]);
       if (missing.length === 0) continue;
 
+      const install = installHint(facts.packageManager, missing);
       const fix = hook.hookifyManaged
-        ? 'Install them, or switch this project\'s checks in the Hookify dashboard and run `hookify sync`.'
-        : 'Install them, or fix the hook.';
+        ? `Install ${missing.length > 1 ? 'them' : 'it'} with \`${install}\`, or switch this project's checks in the Hookify dashboard and run \`npx hookify-cli sync\`.`
+        : `Install ${missing.length > 1 ? 'them' : 'it'} with \`${install}\`, or fix the hook.`;
+
       warn(
-        `Git hook "${hook.name}" runs ${tidyList(missing)}, which ${missing.length > 1 ? 'are' : 'is'} not installed in this project — commits will fail with "command not found". ${fix}`,
+        `Git hook "${hook.name}" runs ${tidyList(missing)}, which ${missing.length > 1 ? 'are' : 'is'} not installed in this project, so every commit will fail. ${fix}`,
       );
     }
-  } else if (facts.hooks.length > 0) {
-    info('node_modules was not found, so installed git hooks could not be checked against the tools they call. Install dependencies and run this again.');
   }
 
   if (!eslint.found && !prettier.found) {
@@ -393,91 +386,135 @@ function ageLabel(ageDays) {
   return `${Math.floor(ageDays / 365)} years ago`;
 }
 
-const VERDICT_TEXT = {
-  'in-use': 'in use',
-  'editor-only': 'editor integration only',
-  'no-evidence': 'probably unused',
+const VERDICT = {
+  'in-use': { text: 'in use', paint: c.green },
+  'editor-only': { text: 'editor integration only', paint: c.yellow },
+  'no-evidence': { text: 'probably unused', paint: c.yellow },
 };
 
 const MAX_EVIDENCE = 5;
+const LABEL_WIDTH = 10;
+
+const row = (label, value) => `  ${c.dim(label.padEnd(LABEL_WIDTH))}${value}`;
+const continuation = (value) => `  ${' '.repeat(LABEL_WIDTH)}${value}`;
+
+/** Greedy word wrap of plain text (no ANSI codes inside). */
+function wrap(text, width) {
+  const lines = [];
+  let line = '';
+
+  // Inline `code` spans are kept on one line.
+  for (const word of text.match(/`[^`]*`[^\s`]*|\S+/g) ?? []) {
+    if (line && line.length + 1 + word.length > width) {
+      lines.push(line);
+      line = word;
+    } else {
+      line = line ? `${line} ${word}` : word;
+    }
+  }
+
+  if (line) lines.push(line);
+  return lines;
+}
+
+/** "  ! text" with a hanging indent for wrapped lines. */
+function bullet(marker, text, width) {
+  return wrap(text, width - 4).map((line, i) => `  ${i === 0 ? marker : ' '} ${line}`);
+}
 
 function toolSection(title, section, found, verdict, usage) {
-  const lines = [title];
+  if (!found) return [`${c.bold(title)} ${c.dim('· not found')}`];
 
-  if (!found) {
-    lines.push('  not found');
-    return lines;
-  }
+  const v = VERDICT[verdict];
+  const lines = [`${c.bold(title)} ${c.dim('·')} ${v.paint(v.text)}`];
 
   for (const config of section.configs) {
     const changed = config.lastChanged
-      ? ` — last changed ${config.lastChanged.date} (${ageLabel(config.lastChanged.ageDays)})`
+      ? c.dim(` (changed ${config.lastChanged.date}, ${ageLabel(config.lastChanged.ageDays)})`)
       : '';
-    lines.push(`  config:    ${config.file}${changed}`);
+    lines.push(row('config', `${config.file}${changed}`));
   }
-  if (section.configs.length === 0) lines.push('  config:    none (packages only)');
-  if (section.packages.length > 0) lines.push(`  packages:  ${tidyList(section.packages)}`);
-  if (section.plugins?.length > 0) lines.push(`  plugins:   ${tidyList(section.plugins)}`);
+
+  if (section.configs.length === 0) lines.push(row('config', c.dim('none (packages only)')));
+  if (section.packages.length > 0) lines.push(row('packages', tidyList(section.packages)));
+  if (section.plugins?.length > 0) lines.push(row('plugins', tidyList(section.plugins)));
 
   if (usage.length === 0) {
-    lines.push('  usage:     no evidence it runs');
+    lines.push(row('usage', c.yellow('no evidence it runs')));
   } else {
     usage.slice(0, MAX_EVIDENCE).forEach((entry, i) => {
-      const label = i === 0 ? '  usage:     ' : '             ';
-      lines.push(`${label}${entry.where}${entry.strength === 'weak' ? ' (editor only)' : ''}`);
+      const where = `${entry.where}${entry.strength === 'weak' ? c.dim(' (editor only)') : ''}`;
+      lines.push(i === 0 ? row('usage', where) : continuation(where));
     });
-    if (usage.length > MAX_EVIDENCE) lines.push(`             …and ${usage.length - MAX_EVIDENCE} more`);
+    if (usage.length > MAX_EVIDENCE) {
+      lines.push(continuation(c.dim(`…and ${usage.length - MAX_EVIDENCE} more`)));
+    }
   }
 
-  lines.push(`  verdict:   ${VERDICT_TEXT[verdict]}`);
   return lines;
 }
 
 /** Pure: facts + findings -> lines of text. */
-export function renderReport(facts, findings) {
+export function renderReport(facts, findings, { width = 80 } = {}) {
   const lines = [];
 
-  lines.push(`Package manager: ${facts.packageManager}`, '');
+  lines.push(`${c.dim('package manager')} ${facts.packageManager}`, '');
 
-  lines.push(...toolSection('ESLint', facts.eslint, findings.eslint.found, findings.eslint.verdict, facts.usage.eslint), '');
   lines.push(
+    ...toolSection('ESLint', facts.eslint, findings.eslint.found, findings.eslint.verdict, facts.usage.eslint),
+    '',
     ...toolSection('Prettier', facts.prettier, findings.prettier.found, findings.prettier.verdict, facts.usage.prettier),
     '',
   );
 
-  lines.push('OXC (oxlint / oxfmt)');
   if (!findings.oxcPresent) {
-    lines.push('  not found');
+    lines.push(`${c.bold('OXC')} ${c.dim('· not found')}`);
   } else {
-    if (facts.oxc.packages.length > 0) lines.push(`  packages:  ${tidyList(facts.oxc.packages)}`);
-    if (facts.oxc.vitePlus) lines.push('  packages:  vite-plus (bundles oxlint/oxfmt)');
-    if (facts.oxc.configs.length > 0) lines.push(`  config:    ${tidyList(facts.oxc.configs)}`);
+    lines.push(`${c.bold('OXC')} ${c.dim('· installed')}`);
+    const packages = [...facts.oxc.packages, ...(facts.oxc.vitePlus ? ['vite-plus (bundles oxlint/oxfmt)'] : [])];
+    if (packages.length > 0) lines.push(row('packages', tidyList(packages)));
+    if (facts.oxc.configs.length > 0) lines.push(row('config', tidyList(facts.oxc.configs)));
   }
   lines.push('');
 
   if (facts.hooks.length > 0) {
-    lines.push('Git hooks that run these tools');
+    lines.push(c.bold('Git hooks that run these tools'));
     for (const hook of facts.hooks) {
-      lines.push(`  ${hook.name}${hook.hookifyManaged ? ' (Hookify)' : ''} — runs: ${tidyList(hook.runs)}`);
+      const managed = hook.hookifyManaged ? c.dim(' (Hookify)') : '';
+      const tools = hook.runs.map((tool) =>
+        facts.binaries && !facts.binaries[tool] ? `${c.red(tool)} ${c.dim('(not installed)')}` : tool,
+      );
+      lines.push(`  ${hook.name}${managed} ${c.dim('runs')} ${tidyList(tools)}`);
     }
     lines.push('');
   }
 
-  lines.push('Suggestions');
-  if (findings.suggestions.length === 0) {
-    lines.push('  Nothing to suggest.');
-  } else {
-    findings.suggestions.forEach(({ level, text }, i) => {
-      const prefix = level === 'warn' ? '[!] ' : '';
-      lines.push(`  ${i + 1}. ${colorize(level, prefix + text)}`);
+  const attention = findings.suggestions.filter((s) => s.level === 'warn');
+  const consider = findings.suggestions.filter((s) => s.level !== 'warn');
+
+  const group = (title, items, marker) => {
+    lines.push(c.bold(title));
+    items.forEach((item, i) => {
+      if (i > 0) lines.push('');
+      lines.push(...bullet(marker, item.text, width));
     });
+    lines.push('');
+  };
+
+  if (attention.length === 0 && consider.length === 0) {
+    lines.push(c.bold('Suggestions'), '  Nothing to suggest.', '');
+  } else {
+    if (attention.length > 0) group('Needs attention', attention, c.yellow('!'));
+    if (consider.length > 0) group('Worth considering', consider, c.dim('·'));
   }
 
   lines.push(
-    '',
-    'This is based only on files in this repository. Global editor settings, other',
-    'repositories\' CI and scripts that reach a tool indirectly are invisible here —',
-    'treat "probably unused" as a prompt to verify, not a verdict.',
+    ...wrap(
+      'This is based only on files in this repository. Global editor settings, ' +
+      "other repositories' CI and scripts that reach a tool indirectly are invisible " +
+      'here, so treat "probably unused" as a prompt to verify, not a verdict.',
+      width,
+    ).map((line) => c.dim(line)),
   );
 
   return lines;

@@ -81,6 +81,16 @@ describe('currentRef', () => {
   });
 });
 
+function fakeSpawn(result) {
+  const calls = [];
+  const run = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    return result;
+  };
+  run.calls = calls;
+  return run;
+}
+
 describe('prettier migration', () => {
   test('createMigrationBranch checks out the expected branch name', () => {
     const exec = fakeExec();
@@ -88,11 +98,26 @@ describe('prettier migration', () => {
     assert.deepEqual(exec.calls, [['git', 'checkout', '-b', MIGRATION_BRANCH]]);
   });
 
-  test('runPrettierMigration invokes oxfmt --migrate prettier', () => {
-    const exec = fakeExec({
-      'npx --yes oxfmt@latest --migrate prettier': 'Wrote .oxfmtrc.json',
+  test('runPrettierMigration invokes oxfmt --migrate prettier and returns both streams', () => {
+    const run = fakeSpawn({ status: 0, stdout: 'Wrote .oxfmtrc.json', stderr: 'Please review' });
+
+    assert.deepEqual(runPrettierMigration('/repo', run), {
+      stdout: 'Wrote .oxfmtrc.json',
+      stderr: 'Please review',
     });
-    assert.equal(runPrettierMigration('/repo', exec), 'Wrote .oxfmtrc.json');
+    assert.deepEqual(run.calls, [['npx', '--yes', 'oxfmt@latest', '--migrate', 'prettier']]);
+  });
+
+  test('runPrettierMigration throws with stderr when oxfmt fails', () => {
+    const run = fakeSpawn({ status: 1, stdout: '', stderr: 'boom' });
+
+    assert.throws(() => runPrettierMigration('/repo', run), /boom/);
+  });
+
+  test('runPrettierMigration rethrows a spawn error', () => {
+    const run = fakeSpawn({ error: new Error('ENOENT') });
+
+    assert.throws(() => runPrettierMigration('/repo', run), /ENOENT/);
   });
 });
 
