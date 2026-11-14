@@ -1,6 +1,6 @@
 {
   "name": "hookify-cli",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "Sync Git hooks from Hookify",
   "license": "MIT",
   "keywords": [
@@ -16,7 +16,7 @@
     "cli",
     "husky-alternative"
   ],
-  "homepage": "https://github.com/BarneyMayerson/hookify",
+  "homepage": "https://hookify.to",
   "bugs": "https://github.com/BarneyMayerson/hookify-cli/issues",
   "repository": {
     "type": "git",
