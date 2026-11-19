@@ -29,6 +29,8 @@ Run `sync` again whenever you change the project's checks in the dashboard.
 | `--quiet`, `-q` | `sync` prints only warnings and errors. Useful in CI and `postinstall` scripts. |
 | `--verbose`, `-v` | `sync` also prints the command each check runs. |
 | `NO_COLOR`, `FORCE_COLOR` | Standard switches for colored output. Colors are off when the output isn't a terminal. |
+| `--version`, `-V` | Print the installed CLI version and exit. |
+| `--help`, `-h` | Show usage information. Unknown commands also print usage to stderr and exit with an error. |
 
 Keep the token out of version control. In CI, store it as a secret.
 

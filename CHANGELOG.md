@@ -10,3 +10,8 @@
 - `analyze`: new report layout; flags git hooks that call a tool which isn't installed.
 - `migrate oxfmt`: new output; messages from git, npm and oxfmt no longer leak into the terminal.
 - Hooks are written even if `.git/hooks` does not exist.
+
+## 0.2.1
+
+- Fix: `sync` removes a Hookify-managed hook again when every check of that type is disabled.
+- Add `--version` (`-V`) and `--help` (`-h`). Unknown commands now print the usage to stderr and exit with an error.

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 
@@ -30,8 +30,12 @@ import { ui, c, setQuiet, plural, hostOf, webUrlOf } from './output.js';
 
 const SUPPORTED_SCHEMA_VERSION = 1;
 const DEFAULT_API = 'https://hookify.to/api/v1';
+const USAGE =
+  'Usage: hookify sync [--quiet|--verbose] | hookify analyze | hookify migrate oxfmt | hookify --version';
 
-const log = (msg) => console.log(`[Hookify] ${msg}`);
+const cliVersion = () =>
+  JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+
 
 const checkLabel = (check) => check.label ?? check.id;
 
@@ -139,6 +143,8 @@ async function sync() {
         ui.item(verbose ? `${checkLabel(check)} ${c.dim(check.run)}` : checkLabel(check));
       }
       installed.push(hookName);
+    } else if (removeManagedHook(gitDir, hookName)) {
+      ui.info(`${hookName} hook removed (no checks enabled)`);
     }
   }
 
@@ -372,9 +378,13 @@ if (command === 'sync') {
 } else if (command === 'migrate' && subcommand === 'oxfmt') {
   await migrateOxfmt();
 } else if (command === 'migrate') {
-  log('Usage: hookify migrate oxfmt');
+  ui.fail('Unknown migration.', 'Usage: hookify migrate oxfmt');
   process.exitCode = 1;
+} else if (command === '--version' || command === '-V') {
+  console.log(cliVersion());
+} else if (command === undefined || command === '--help' || command === '-h') {
+  console.log(USAGE);
 } else {
-  console.log('Usage: hookify sync [--quiet|--verbose] | hookify analyze | hookify migrate oxfmt');
-  process.exitCode = command ? 1 : 0;
+  ui.fail(`Unknown command: ${command}`, USAGE);
+  process.exitCode = 1;
 }
