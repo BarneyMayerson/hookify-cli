@@ -43,6 +43,31 @@ function readToken() {
   return process.env.HOOKIFY_TOKEN ?? null;
 }
 
+function handleRejectedToken(reason, { gitDir, apiBase, webUrl }) {
+  if (reason === 'project_deleted') {
+    ui.fail('This project no longer exists.', 'It was deleted in the Hookify dashboard.');
+    const removed = clearManagedHooks(gitDir, HOOK_TYPES);
+    clearCache(gitDir);
+    if (removed.length > 0) {
+      ui.info(`Removed the Hookify-managed hooks: ${removed.join(', ')}`);
+    }
+    return;
+  }
+
+  if (reason === 'token_revoked') {
+    ui.fail('This project token was replaced.', [
+      'Your installed hooks keep working, but they will not update until you use the new token.',
+      `Copy it from the project page, or regenerate it again: ${webUrl}`,
+    ]);
+    return;
+  }
+
+  ui.fail('This token is not recognized.', [
+    `Server used: ${hostOf(apiBase)}`,
+    'Check HOOKIFY_TOKEN and HOOKIFY_API. A development token does not work against hookify.to.',
+  ]);
+}
+
 async function sync() {
   setQuiet(process.argv.includes('--quiet') || process.argv.includes('-q'));
   const verbose = process.argv.includes('--verbose') || process.argv.includes('-v');
@@ -81,16 +106,7 @@ async function sync() {
   );
 
   if (error instanceof UnauthorizedError) {
-    ui.fail(
-      'This project token is no longer valid.',
-      'It may have been revoked, or the project was deleted.',
-    );
-    const removed = clearManagedHooks(gitDir, HOOK_TYPES);
-    clearCache(gitDir);
-    if (removed.length > 0) {
-      ui.info(`Removed the Hookify-managed hooks: ${removed.join(', ')}`);
-    }
-    ui.warn(`If the project still exists, get a fresh HOOKIFY_TOKEN: ${webUrl}`);
+    handleRejectedToken(error.reason, { gitDir, apiBase, webUrl });
     process.exitCode = 1;
     return;
   }

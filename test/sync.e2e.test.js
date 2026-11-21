@@ -20,12 +20,14 @@ const CLI = fileURLToPath(new URL('../src/index.js', import.meta.url));
 let server;
 let port;
 let status = 200;
+let reason; // the `reason` of a 401 answer
 let manifest;
 
 const check = (id, run) => ({ id, run });
 
 function setManifest(hooks) {
   status = 200;
+  reason = undefined;
   manifest = {
     schema_version: 1,
     project: { id: 1, name: 'Acme' },
@@ -33,7 +35,7 @@ function setManifest(hooks) {
   };
 }
 
-const manifestBody = () => (status === 200 ? manifest : { message: 'Unauthenticated.' });
+const manifestBody = () => (status === 200 ? manifest : { message: 'Unauthenticated.', reason });
 
 before(async () => {
   server = createServer((req, res) => {
@@ -107,18 +109,46 @@ describe('hookify sync', () => {
     assert.match(result.stderr, /No checks are enabled/);
   });
 
-  test('a dead token removes the managed hooks and fails', async () => {
+  test('a deleted project removes the managed hooks and fails', async () => {
     const repo = newRepo();
-
     setManifest({ 'pre-commit': [check('pint', 'vendor/bin/pint --test')] });
     await runSync(repo);
 
     status = 401;
+    reason = 'project_deleted';
     const result = await runSync(repo);
 
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /no longer valid/);
+    assert.match(result.stderr, /no longer exists/);
     assert.equal(existsSync(hookPath(repo, 'pre-commit')), false);
+  });
+
+  test('a replaced token keeps the hooks and says so', async () => {
+    const repo = newRepo();
+    setManifest({ 'pre-commit': [check('pint', 'vendor/bin/pint --test')] });
+    await runSync(repo);
+
+    status = 401;
+    reason = 'token_revoked';
+    const result = await runSync(repo);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /was replaced/);
+    assert.ok(existsSync(hookPath(repo, 'pre-commit')));
+  });
+
+  test('an unrecognised token keeps the hooks', async () => {
+    const repo = newRepo();
+    setManifest({ 'pre-commit': [check('pint', 'vendor/bin/pint --test')] });
+    await runSync(repo);
+
+    status = 401;
+    reason = undefined; // an older server sends no reason
+    const result = await runSync(repo);
+
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /not recognized/);
+    assert.ok(existsSync(hookPath(repo, 'pre-commit')));
   });
 
   test('--quiet prints nothing when everything went well', async () => {
