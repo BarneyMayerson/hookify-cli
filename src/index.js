@@ -6,7 +6,8 @@ import { createInterface } from 'node:readline/promises';
 import { installHook, removeManagedHook, clearManagedHooks, HOOK_TYPES } from './hooks.js';
 import { resolveManifest, clearCache } from './cache.js';
 import { resolveGitDir, repoRoot, detectMonorepo } from './repo.js';
-import { fetchManifest, UnauthorizedError } from './api.js';
+import { fetchManifest, fetchConfigs, UnauthorizedError } from './api.js';
+import { applyConfigs } from './configs.js';
 import {
   MIGRATION_BRANCH,
   isWorkingTreeClean,
@@ -30,8 +31,9 @@ import { ui, c, setQuiet, plural, hostOf, webUrlOf } from './output.js';
 
 const SUPPORTED_SCHEMA_VERSION = 1;
 const DEFAULT_API = 'https://hookify.to/api/v1';
+
 const USAGE =
-  'Usage: hookify sync [--quiet|--verbose] | hookify analyze | hookify migrate oxfmt | hookify --version';
+  'Usage: hookify sync [--quiet|--verbose] | hookify configs [--check|--force] | hookify analyze | hookify migrate oxfmt | hookify --version';
 
 const cliVersion = () =>
   JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -175,6 +177,128 @@ async function sync() {
   ui.done(`${plural(installed.length, 'hook')} active.`);
 }
 
+function reportConfig({ path, kind, written, revision }, { check, backupDir }) {
+  const rev = c.dim(`r${revision}`);
+
+  if (kind === 'up-to-date') {
+    ui.ok(`${path} ${rev} is up to date`);
+  } else if (kind === 'conflict') {
+    if (written) {
+      ui.warn(`${path} had local changes and was overwritten.`, `Backup: ${join(backupDir, path)}`);
+    } else {
+      ui.warn(`${path} has local changes.`, check ? undefined : 'Skipped. Run with --force to overwrite (a backup is kept).');
+    }
+  } else if (written) {
+    ui.ok(`${path} ${kind === 'create' ? 'created' : 'updated'} ${rev}`);
+  } else {
+    ui.warn(`${path} is ${kind === 'create' ? 'missing' : 'outdated'} ${rev}`);
+  }
+}
+
+async function runConfigs() {
+  const check = process.argv.includes('--check');
+  const force = process.argv.includes('--force');
+
+  if (check && force) {
+    ui.fail('--check and --force cannot be combined.', USAGE);
+    process.exitCode = 1;
+    return;
+  }
+
+  const gitDir = resolveGitDir();
+  const root = repoRoot();
+
+  if (!gitDir || !root) {
+    ui.fail('Not a git repository.', 'Run this command inside your project.');
+    process.exitCode = 1;
+    return;
+  }
+
+  const nested = detectMonorepo(root);
+  if (nested.length > 0) {
+    ui.fail(
+      `Monorepo detected (${plural(nested.length, 'nested manifest')}), not supported yet.`,
+      'v1.0 assumes a single root composer.json/package.json. See roadmap.',
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const apiBase = process.env.HOOKIFY_API ?? DEFAULT_API;
+  const webUrl = webUrlOf(apiBase);
+
+  const token = readToken();
+
+  if (!token) {
+    ui.fail('HOOKIFY_TOKEN is not set.', `Copy it from your project page: ${webUrl}`);
+    process.exitCode = 1;
+    return;
+  }
+
+  let configs;
+
+  try {
+    configs = await fetchConfigs(apiBase, token);
+  } catch (error) {
+    if (error instanceof UnauthorizedError) {
+      handleRejectedToken(error.reason, { gitDir, apiBase, webUrl });
+    } else {
+      ui.fail('Could not fetch the project configs.', error.message);
+    }
+    process.exitCode = 1;
+    return;
+  }
+
+  ui.heading('Hookify · configs');
+
+  if (configs.length === 0) {
+    ui.warn('No configs are published for this project.', `Add them in the project Settings (${webUrl}).`);
+    return;
+  }
+
+  // Outside the working tree, so backups never show up in `git status`.
+  const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-');
+  const backupDir = join(gitDir, 'hookify', 'backups', stamp);
+
+  let reports;
+
+  try {
+    reports = await applyConfigs(configs, { root, backupDir, force, check });
+  } catch (error) {
+    ui.fail('Config sync failed.', error.message);
+    process.exitCode = 1;
+    return;
+  }
+
+  for (const report of reports) {
+    reportConfig(report, { check, backupDir });
+  }
+
+  const pending = reports.filter((r) => r.kind !== 'up-to-date' && !r.written);
+  const skipped = reports.filter((r) => r.kind === 'conflict' && !r.written);
+
+  if (check) {
+    if (pending.length > 0) {
+      ui.fail(`${plural(pending.length, 'config')} out of date.`, 'Run `hookify configs` to sync.');
+      process.exitCode = 1;
+    } else {
+      ui.done('All configs are up to date.');
+    }
+    return;
+  }
+
+  if (skipped.length > 0) {
+    ui.fail(
+      `${plural(skipped.length, 'config')} skipped because of local changes.`,
+      'Review them, then run `hookify configs --force`.',
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  ui.done('Configs are in sync.');
+}
+
 async function askYesNo(question) {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const answer = await rl.question(`${c.cyan('?')} ${question} ${c.dim('(y/N)')} `);
@@ -197,25 +321,7 @@ async function runAnalyze() {
 
   ui.heading('Hookify · analyze');
   console.log('');
-  async function runAnalyze() {
-    const root = repoRoot();
-    if (!root) {
-      ui.fail('Not a git repository.', 'Run this command inside your project.');
-      process.exitCode = 1;
-      return;
-    }
 
-    const gitDir = resolveGitDir();
-    const facts = collectFacts(root, { gitDir });
-    const findings = evaluate(facts);
-    const width = Math.min(process.stdout.columns || 80, 100);
-
-    ui.heading('Hookify · analyze');
-    console.log('');
-    for (const line of renderReport(facts, findings, { width })) {
-      console.log(line);
-    }
-  }
   for (const line of renderReport(facts, findings, { width })) {
     console.log(line);
   }
@@ -389,6 +495,8 @@ const subcommand = process.argv[3];
 
 if (command === 'sync') {
   await sync();
+} else if (command === 'configs') {
+  await runConfigs();
 } else if (command === 'analyze') {
   await runAnalyze();
 } else if (command === 'migrate' && subcommand === 'oxfmt') {

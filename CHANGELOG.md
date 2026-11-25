@@ -1,6 +1,23 @@
 # Changelog
 
-# Changelog
+## 0.4.0
+
+- **Added:** `configs` command. It fetches the tool configs published for your project
+  (`pint.json`, `phpstan.neon`, `.oxlintrc.json`, `.gitleaks.toml`) and writes them into the
+  repository root. `sync` is unchanged: it still only manages hooks.
+- A file that is missing is created, one that matches the current revision is left alone, and an
+  unmodified older revision is updated. A file that matches none of the revisions (edited by hand)
+  is skipped and the command exits with an error. The comparison ignores line endings and needs
+  no lock file, so it behaves the same for every teammate and in CI.
+- `configs --force` overwrites files with local changes after backing them up to
+  `<git-dir>/hookify/backups/<timestamp>/`. `configs --check` writes nothing and exits with an
+  error if anything differs. The two cannot be combined.
+- Only a fixed list of file names in the repository root can be written. Every target is
+  validated before the first file is touched, so a bad entry never leaves a half-updated repository.
+- This relies on the server providing `GET /api/v1/configs`. Against an older server `configs`
+  fails with `Configs request failed: 404` and changes nothing; `sync` is not affected.
+- Internal: the manifest and configs requests share one request helper in `api.js`; the error for a
+  failed manifest request is unchanged. Removed a duplicated block inside `analyze` (no change in behavior).
 
 ## 0.3.0
 

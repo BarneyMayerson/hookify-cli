@@ -19,11 +19,11 @@ export class UnauthorizedError extends Error {
 }
 
 /**
- * fetchImpl is injectable so this can be unit-tested without a real
- * network call — mirrors the exec-injection pattern in migrate.js.
+ * Shared GET + JSON handling for authenticated API calls.
+ * `label` only shapes the error message, e.g. "Manifest request failed: 500".
  */
-export async function fetchManifest(apiBase, token, fetchImpl = fetch) {
-  const res = await fetchImpl(`${apiBase}/manifest`, {
+async function getJson(url, token, fetchImpl, label) {
+  const res = await fetchImpl(url, {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
     signal: AbortSignal.timeout(10_000),
   });
@@ -35,8 +35,39 @@ export async function fetchManifest(apiBase, token, fetchImpl = fetch) {
   }
 
   if (!res.ok) {
-    throw new Error(`Manifest request failed: ${res.status}`);
+    throw new Error(`${label} request failed: ${res.status}`);
   }
 
   return res.json();
+}
+
+/**
+ * fetchImpl is injectable so this can be unit-tested without a real
+ * network call — mirrors the exec-injection pattern in migrate.js.
+ */
+export async function fetchManifest(apiBase, token, fetchImpl = fetch) {
+  return getJson(`${apiBase}/manifest`, token, fetchImpl, 'Manifest');
+}
+
+/**
+ * Fetches the project's shared tool configs. The API uses snake_case
+ * (`known_hashes`); the rest of the CLI uses camelCase, so map it here.
+ *
+ * @returns {Promise<import('./configs-plan.js').RemoteConfig[]>}
+ */
+export async function fetchConfigs(apiBase, token, fetchImpl = fetch) {
+  const body = await getJson(`${apiBase}/configs`, token, fetchImpl, 'Configs');
+
+  if (!Array.isArray(body?.configs)) {
+    throw new Error('Configs response is malformed.');
+  }
+
+  return body.configs.map((config) => ({
+    tool: config.tool,
+    path: config.path,
+    revision: config.revision,
+    hash: config.hash,
+    knownHashes: config.known_hashes ?? [],
+    content: config.content,
+  }));
 }
