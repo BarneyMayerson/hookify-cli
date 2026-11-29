@@ -4,7 +4,8 @@
 
 - **Added:** `configs` command. It fetches the tool configs published for your project
   (`pint.json`, `phpstan.neon`, `.oxlintrc.json`, `.gitleaks.toml`) and writes them into the
-  repository root. `sync` is unchanged: it still only manages hooks.
+  repository root. You publish them in the project's Settings, under Manage configs.
+  `sync` is unchanged: it still only manages hooks.
 - A file that is missing is created, one that matches the current revision is left alone, and an
   unmodified older revision is updated. A file that matches none of the revisions (edited by hand)
   is skipped and the command exits with an error. The comparison ignores line endings and needs
