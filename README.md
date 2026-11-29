@@ -98,6 +98,16 @@ To skip the hooks for a single commit, use `git commit --no-verify`.
 HOOKIFY_TOKEN=hk_live_... npx hookify-cli configs
 ```
 
+```
+Hookify · configs
+✔ pint.json r1 is up to date
+✔ phpstan.neon r1 is up to date
+
+Configs are in sync.
+```
+
+`r1` is the revision number; it grows every time a change is published in the dashboard.
+
 `configs` fetches the tool configs published for your project and writes them into the root of your repository. You publish them in the dashboard: open the project's **Settings**, then **Manage configs**. Currently these are `pint.json`, `phpstan.neon`, `.oxlintrc.json` and `.gitleaks.toml`. It is a separate command from `sync` on purpose: `sync` only manages hooks, while `configs` changes files that are tracked by git. Nothing is staged or committed for you, so review the diff and commit it yourself.
 
 For every config, the file in your repository is compared with the project's current revision and with all earlier ones:
