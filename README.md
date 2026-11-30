@@ -121,6 +121,28 @@ For every config, the file in your repository is compared with the project's cur
 
 The comparison ignores line endings (`LF` or `CRLF`). Nothing is stored locally to track this: the decision is made from the file's content alone, so it works the same for every teammate and in CI.
 
+A file edited by hand is skipped, and the command exits with an error:
+
+```
+Hookify · configs
+✔ pint.json r1 is up to date
+! phpstan.neon has local changes.
+  Skipped. Run with --force to overwrite (a backup is kept).
+✖ 1 config skipped because of local changes.
+  Review them, then run `hookify configs --force`.
+```
+
+With `--force` it is overwritten, after a backup:
+
+```
+Hookify · configs
+✔ pint.json r1 is up to date
+! phpstan.neon had local changes and was overwritten.
+  Backup: /path/to/repo/.git/hookify/backups/2026-11-29T07-23-31-990Z/phpstan.neon
+
+Configs are in sync.
+```
+
 - **`--force`** overwrites a file with local changes, after copying the old version to `<git-dir>/hookify/backups/<timestamp>/`. That directory is inside `.git`, so backups never show up in `git status`.
 - **`--check`** writes nothing and exits with a non-zero status if any config is missing, outdated or changed locally. Use it in CI to catch configs that drifted from the project's.
 - Without `--force`, `configs` exits with a non-zero status when it skipped at least one file.
