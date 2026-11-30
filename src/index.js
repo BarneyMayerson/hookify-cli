@@ -279,7 +279,7 @@ async function runConfigs() {
 
   if (check) {
     if (pending.length > 0) {
-      ui.fail(`${plural(pending.length, 'config')} out of date.`, 'Run `hookify configs` to sync.');
+      ui.fail(`${plural(pending.length, 'config')} out of date.`, 'Run `npx hookify-cli configs` to sync.');
       process.exitCode = 1;
     } else {
       ui.done('All configs are up to date.');
@@ -290,7 +290,7 @@ async function runConfigs() {
   if (skipped.length > 0) {
     ui.fail(
       `${plural(skipped.length, 'config')} skipped because of local changes.`,
-      'Review them, then run `hookify configs --force`.',
+      'Review them, then run `npx hookify-cli configs --force`.',
     );
     process.exitCode = 1;
     return;

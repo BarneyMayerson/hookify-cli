@@ -129,7 +129,7 @@ Hookify · configs
 ! phpstan.neon has local changes.
   Skipped. Run with --force to overwrite (a backup is kept).
 ✖ 1 config skipped because of local changes.
-  Review them, then run `hookify configs --force`.
+  Review them, then run `npx hookify-cli configs --force`.
 ```
 
 With `--force` it is overwritten, after a backup:
