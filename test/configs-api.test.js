@@ -62,6 +62,37 @@ describe('fetchConfigs', () => {
     });
   });
 
+  it('rejects an entry with the wrong types', async () => {
+    const entry = { tool: 'pint', path: 'pint.json', revision: 1, hash: 'h', content: '{}' };
+
+    for (const broken of [
+      { ...entry, tool: 5 },
+      { ...entry, path: null },
+      { ...entry, revision: '1' },
+      { ...entry, content: undefined },
+      { ...entry, known_hashes: 'h1' },
+      { ...entry, known_hashes: [1] },
+      null,
+    ]) {
+      const fetchImpl = async () => response(200, { configs: [broken] });
+
+      await assert.rejects(fetchConfigs('https://api.test/v1', 't', fetchImpl), {
+        message: 'Configs response is malformed.',
+      });
+    }
+  });
+
+  it('accepts an entry without known_hashes', async () => {
+    const fetchImpl = async () =>
+      response(200, {
+        configs: [{ tool: 'pint', path: 'pint.json', revision: 1, hash: 'h', content: '{}' }],
+      });
+
+    const [config] = await fetchConfigs('https://api.test/v1', 't', fetchImpl);
+
+    assert.deepEqual(config.knownHashes, []);
+  });
+
   it('rejects a malformed body', async () => {
     const fetchImpl = async () => response(200, { nope: true });
 

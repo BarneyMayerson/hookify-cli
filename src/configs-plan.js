@@ -18,23 +18,68 @@ import { createHash } from 'node:crypto';
  * @typedef {{ kind: 'create' | 'up-to-date' | 'update' | 'conflict' }} ConfigPlan
  */
 
-// Paths the CLI is willing to write. Never trust the server-provided path alone.
-const ALLOWED_PATHS = Object.freeze({
-  pint: 'pint.json',
-  phpstan: 'phpstan.neon',
-  oxlint: '.oxlintrc.json',
-  gitleaks: '.gitleaks.toml',
+// The file names the CLI is willing to write, per tool, always in the repository root. Only
+// formats that tools read as data are listed: a config that is executed as code (*.js, *.ts,
+// *.php and similar) must never be added. The first name of a tool is its default. Never trust
+// a server-provided path alone; keep in step with App\Support\ConfigCatalog on the server.
+export const ALLOWED_PATHS = Object.freeze({
+  pint: Object.freeze(['pint.json']),
+  phpstan: Object.freeze(['phpstan.neon', 'phpstan.neon.dist', 'phpstan.dist.neon']),
+  oxlint: Object.freeze(['.oxlintrc.json', '.oxlintrc.jsonc']),
+  gitleaks: Object.freeze(['.gitleaks.toml']),
+  prettier: Object.freeze([
+    '.prettierrc.json',
+    '.prettierrc',
+    '.prettierrc.yaml',
+    '.prettierrc.yml',
+    '.prettierrc.json5',
+    '.prettierrc.toml',
+  ]),
+  commitlint: Object.freeze([
+    '.commitlintrc.json',
+    '.commitlintrc',
+    '.commitlintrc.yaml',
+    '.commitlintrc.yml',
+  ]),
 });
+
+/**
+ * The names allowed for a tool, or null when this CLI does not know the tool.
+ * @param {string} tool
+ * @returns {readonly string[] | null}
+ */
+export function allowedPaths(tool) {
+  return Object.hasOwn(ALLOWED_PATHS, tool) ? ALLOWED_PATHS[tool] : null;
+}
+
+/**
+ * The other names the same tool would read its config from.
+ * @param {string} tool
+ * @param {string} path
+ * @returns {string[]}
+ */
+export function siblingPaths(tool, path) {
+  return (allowedPaths(tool) ?? []).filter((candidate) => candidate !== path);
+}
 
 // Must stay identical to ConfigCatalog::hash() on the server.
 export function hashContent(content) {
   return createHash('sha256').update(content.replaceAll('\r\n', '\n')).digest('hex');
 }
 
-/** @param {RemoteConfig} remote */
+/**
+ * Throws unless the path is one of the names allowed for the tool. Server-provided values are
+ * quoted with JSON.stringify so control characters cannot reach the terminal.
+ *
+ * @param {RemoteConfig} remote
+ */
 export function assertSafeTarget(remote) {
-  if (!Object.hasOwn(ALLOWED_PATHS, remote.tool) || ALLOWED_PATHS[remote.tool] !== remote.path) {
-    throw new Error(`Refusing to write unexpected path for tool "${remote.tool}".`);
+  const allowed = allowedPaths(remote.tool);
+
+  if (allowed === null || !allowed.includes(remote.path)) {
+    throw new Error(
+      `Refusing to write ${JSON.stringify(remote.path)} for tool ${JSON.stringify(remote.tool)}.`,
+    );
   }
 }
 

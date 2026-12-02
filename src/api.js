@@ -62,12 +62,34 @@ export async function fetchConfigs(apiBase, token, fetchImpl = fetch) {
     throw new Error('Configs response is malformed.');
   }
 
-  return body.configs.map((config) => ({
-    tool: config.tool,
-    path: config.path,
-    revision: config.revision,
-    hash: config.hash,
-    knownHashes: config.known_hashes ?? [],
-    content: config.content,
-  }));
+  return body.configs.map((config) => {
+    if (!isValidConfigEntry(config)) {
+      throw new Error('Configs response is malformed.');
+    }
+
+    return {
+      tool: config.tool,
+      path: config.path,
+      revision: config.revision,
+      hash: config.hash,
+      knownHashes: config.known_hashes ?? [],
+      content: config.content,
+    };
+  });
+}
+
+// Everything printed or written later comes from here, so insist on plain strings and numbers.
+function isValidConfigEntry(config) {
+  return (
+    config !== null &&
+    typeof config === 'object' &&
+    typeof config.tool === 'string' &&
+    typeof config.path === 'string' &&
+    typeof config.hash === 'string' &&
+    typeof config.content === 'string' &&
+    Number.isInteger(config.revision) &&
+    (config.known_hashes === undefined ||
+      (Array.isArray(config.known_hashes) &&
+        config.known_hashes.every((hash) => typeof hash === 'string')))
+  );
 }

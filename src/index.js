@@ -177,7 +177,18 @@ async function sync() {
   ui.done(`${plural(installed.length, 'hook')} active.`);
 }
 
-function reportConfig({ path, kind, written, revision }, { check, backupDir }) {
+function reportConfig(report, { check, backupDir }) {
+  const { path, kind, written, revision, shadows } = report;
+
+  if (kind === 'unsupported') {
+    // The tool name comes from the server: quote it so control characters cannot reach the terminal.
+    ui.warn(
+      `${JSON.stringify(report.tool)} is not supported by this version of the CLI.`,
+      'Update with: npx hookify-cli@latest configs',
+    );
+    return;
+  }
+
   const rev = c.dim(`r${revision}`);
 
   if (kind === 'up-to-date') {
@@ -192,6 +203,13 @@ function reportConfig({ path, kind, written, revision }, { check, backupDir }) {
     ui.ok(`${path} ${kind === 'create' ? 'created' : 'updated'} ${rev}`);
   } else {
     ui.warn(`${path} is ${kind === 'create' ? 'missing' : 'outdated'} ${rev}`);
+  }
+
+  if (shadows.length > 0) {
+    ui.warn(`${path} may not take effect: its tool has another config source.`, [
+      `Also found: ${shadows.join(', ')}`,
+      'The tool reads only one of them. Remove the others; this command never deletes files.',
+    ]);
   }
 }
 
@@ -276,10 +294,17 @@ async function runConfigs() {
 
   const pending = reports.filter((r) => r.kind !== 'up-to-date' && !r.written);
   const skipped = reports.filter((r) => r.kind === 'conflict' && !r.written);
+  const unsupported = reports.filter((r) => r.kind === 'unsupported');
+  const shadowed = reports.filter((r) => r.shadows.length > 0);
 
   if (check) {
     if (pending.length > 0) {
       ui.fail(`${plural(pending.length, 'config')} out of date.`, 'Run `npx hookify-cli configs` to sync.');
+    }
+    if (shadowed.length > 0) {
+      ui.fail(`${plural(shadowed.length, 'config')} may be ignored because of another config of the same tool.`);
+    }
+    if (pending.length > 0 || shadowed.length > 0) {
       process.exitCode = 1;
     } else {
       ui.done('All configs are up to date.');
@@ -292,6 +317,18 @@ async function runConfigs() {
       `${plural(skipped.length, 'config')} skipped because of local changes.`,
       'Review them, then run `npx hookify-cli configs --force`.',
     );
+  }
+  if (unsupported.length > 0) {
+    ui.fail(`${plural(unsupported.length, 'config')} need a newer CLI.`, 'Update with: npx hookify-cli@latest configs');
+  }
+  if (shadowed.length > 0) {
+    ui.fail(
+      `${plural(shadowed.length, 'config')} may be ignored because of another config of the same tool.`,
+      'Remove the extra files, then run `npx hookify-cli configs --check`.',
+    );
+  }
+
+  if (skipped.length > 0 || unsupported.length > 0 || shadowed.length > 0) {
     process.exitCode = 1;
     return;
   }
