@@ -31,7 +31,7 @@ To share tool configs such as `pint.json` or `phpstan.neon` across the team as w
 | `HOOKIFY_API` | Optional. API base URL. Defaults to `https://hookify.to/api/v1`. Only needed for a self-hosted instance. |
 | `--quiet`, `-q` | `sync` prints only warnings and errors. Useful in CI and `postinstall` scripts. |
 | `--verbose`, `-v` | `sync` also prints the command each check runs. |
-| `--check` | `configs` only. Report what differs and write nothing; exits with an error if anything is missing, outdated or changed locally. |
+| `--check` | `configs` only. Report what differs and write nothing; exits with an error if anything is missing, outdated, changed locally or shadowed by another config of the same tool. |
 | `--force` | `configs` only. Overwrite files that have local changes (a backup is made first). Cannot be combined with `--check`. |
 | `NO_COLOR`, `FORCE_COLOR` | Standard switches for colored output. Colors are off when the output isn't a terminal. |
 | `--version`, `-V` | Print the installed CLI version and exit. |
@@ -108,7 +108,20 @@ Configs are in sync.
 
 `r1` is the revision number; it grows every time a change is published in the dashboard.
 
-`configs` fetches the tool configs published for your project and writes them into the root of your repository. You publish them in the dashboard: open the project's **Settings**, then **Manage configs**. Currently these are `pint.json`, `phpstan.neon`, `.oxlintrc.json` and `.gitleaks.toml`. It is a separate command from `sync` on purpose: `sync` only manages hooks, while `configs` changes files that are tracked by git. Nothing is staged or committed for you, so review the diff and commit it yourself.
+`configs` fetches the tool configs published for your project and writes them into the root of your repository. You publish them in the dashboard: open the project's **Settings**, then **Manage configs**. It is a separate command from `sync` on purpose: `sync` only manages hooks, while `configs` changes files that are tracked by git. Nothing is staged or committed for you, so review the diff and commit it yourself.
+
+Which tools and file names are supported:
+
+| Tool | File names |
+| --- | --- |
+| Pint | `pint.json` |
+| PHPStan | `phpstan.neon`, `phpstan.neon.dist`, `phpstan.dist.neon` |
+| oxlint | `.oxlintrc.json`, `.oxlintrc.jsonc` |
+| gitleaks | `.gitleaks.toml` |
+| Prettier | `.prettierrc.json`, `.prettierrc`, `.prettierrc.yaml`, `.prettierrc.yml`, `.prettierrc.json5`, `.prettierrc.toml` |
+| commitlint | `.commitlintrc.json`, `.commitlintrc`, `.commitlintrc.yaml`, `.commitlintrc.yml` |
+
+When a tool reads several file names, the project owner picks the one your repositories use in the dashboard, and the file is written under that name. Only formats that tools read as data are offered. Configs that are executed as code (`eslint.config.js`, `prettier.config.js`, `commitlint.config.js`, `oxlint.config.ts` and the like) are deliberately not supported: they would run on every developer's machine.
 
 For every config, the file in your repository is compared with the project's current revision and with all earlier ones:
 
@@ -143,10 +156,33 @@ Hookify · configs
 Configs are in sync.
 ```
 
+A tool reads only one config, so `configs` also looks for other sources of the same tool next to the file it manages, and warns about them:
+
+- another file name of the same tool in the repository root (for example `phpstan.neon` next to `phpstan.neon.dist`: PHPStan takes `phpstan.neon` first);
+- for Prettier, a `"prettier"` key in `package.json`, which takes precedence over every `.prettierrc` file;
+- for gitleaks, the `GITLEAKS_CONFIG` or `GITLEAKS_CONFIG_TOML` environment variable, which overrides `.gitleaks.toml`.
+
+For example, with `phpstan.neon` published and a `phpstan.neon.dist` still lying around:
+
+```
+Hookify · configs
+✔ pint.json r1 is up to date
+✔ phpstan.neon r1 is up to date
+! phpstan.neon may not take effect: its tool has another config source.
+  Also found: phpstan.neon.dist
+  The tool reads only one of them. Remove the others; this command never deletes files.
+✖ 1 config may be ignored because of another config of the same tool.
+  Remove the extra files, then run `npx hookify-cli configs --check`.
+```
+
+The managed file is still written, but the command exits with a non-zero status (with `--check` too), because the shared config may not take effect. It never deletes anything: remove the extra source yourself. This is also what you will see after the project owner switches to another file name, because the old file stays in your repository.
+
+A tool this version of the CLI does not know (a newer server may offer more) is skipped with a hint to update. The other configs are still applied, and the command exits with a non-zero status.
+
 - **`--force`** overwrites a file with local changes, after copying the old version to `<git-dir>/hookify/backups/<timestamp>/`. That directory is inside `.git`, so backups never show up in `git status`.
-- **`--check`** writes nothing and exits with a non-zero status if any config is missing, outdated or changed locally. Use it in CI to catch configs that drifted from the project's.
-- Without `--force`, `configs` exits with a non-zero status when it skipped at least one file.
-- Only the fixed file names above, in the repository root, can be written. If the server ever sends anything else, `configs` refuses it and writes nothing at all.
+- **`--check`** writes nothing and exits with a non-zero status if any config is missing, outdated, changed locally or shadowed by another config of the same tool. Use it in CI to catch configs that drifted from the project's.
+- Without `--force`, `configs` exits with a non-zero status when it skipped a file, found a shadowing config or met an unknown tool.
+- Only the file names listed above, in the repository root, can be written, and each only for its own tool. If the server sends any other name for a tool the CLI knows, `configs` refuses it and writes nothing at all.
 - Unlike `sync`, `configs` needs the network: there is no cache to fall back on. If the API is unreachable, it reports that and changes nothing.
 - A rejected token is handled the same way as in `sync`, including removing the hooks of a deleted project.
 - Like `sync`, it refuses to run in a monorepo.
@@ -234,7 +270,7 @@ Only point `HOOKIFY_API` at a server you trust. The server decides which command
 ## Known limitations
 
 - **Monorepos** are not supported yet. `sync` and `configs` stop when they find more than one manifest.
-- **`configs` works on the repository root only** and has no offline cache. It does not run from the generated hooks: run it by hand, or with `--check` in CI.
+- **`configs` works on the repository root only** and has no offline cache. It does not run from the generated hooks: run it by hand, or with `--check` in CI. The warning about other config sources is a best effort: it does not read a `"prettier"` key in `package.yaml`, and it sees only the environment it runs in.
 - **`core.hooksPath`.** Hooks are installed into `.git/hooks`. If your repository sets `core.hooksPath` (Husky does), Git ignores that directory and the Hookify hooks will not run until you remove the setting.
 - Hooks are POSIX `sh` scripts. On Windows they run through the `sh` bundled with Git for Windows.
 
@@ -242,7 +278,7 @@ Only point `HOOKIFY_API` at a server you trust. The server decides which command
 
 - Everything written into a generated hook file comes from either Hookify's fixed check catalog (trusted, not user-editable) or your project's name (free text). The project name is sanitized before being embedded, so it can't break out of its context in the generated script. Check ids and tool names are validated against a strict alphabet before they are placed into the script.
 - The commands in a hook come from the Hookify server and run on your machine on every commit. That is why `HOOKIFY_API` must point only at a server you trust.
-- The same goes for the files written by `configs`: their content comes from the server, and tools like PHPStan can load additional code through their config. The CLI only writes a short, built-in list of file names in the repository root, never overwrites local changes without `--force` (and keeps a backup when it does), and never commits anything, so read the diff before you commit it.
+- The same goes for the files written by `configs`: their content comes from the server, and tools like PHPStan can load additional code through their config. The CLI only writes a built-in list of file names per tool in the repository root (never a config that runs as code, such as `eslint.config.js`), prints server-provided names only in quoted form, never overwrites local changes without `--force` (and keeps a backup when it does), and never commits anything, so read the diff before you commit it.
 - `sync` and `configs` never phone home with anything beyond their own request to the API (the manifest or the configs). No telemetry, no analytics.
 - Installed hooks are plain shell scripts that run your local tools; they never contact Hookify. Only `sync` and `configs` talk to the API, which is also why a deleted project's hooks are cleaned up the next time someone runs `sync`, not instantly.
 - The project token is read from the environment and is never written to disk or printed by the CLI.

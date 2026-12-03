@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.5.0
+
+- **Added:** choose the config file name. For tools that read several file names the project owner
+  picks the one the repositories use in the dashboard, and `configs` writes the file under that
+  name: `phpstan.neon`, `phpstan.neon.dist` or `phpstan.dist.neon` for PHPStan, `.oxlintrc.json` or
+  `.oxlintrc.jsonc` for oxlint, and several for Prettier and commitlint.
+- **Added:** Prettier (`.prettierrc.json`, `.prettierrc`, `.prettierrc.yaml`, `.prettierrc.yml`,
+  `.prettierrc.json5`, `.prettierrc.toml`) and commitlint (`.commitlintrc.json`, `.commitlintrc`,
+  `.commitlintrc.yaml`, `.commitlintrc.yml`). Only formats that tools read as data are supported.
+  Configs that are executed as code (`eslint.config.js`, `prettier.config.js`,
+  `commitlint.config.js`, `oxlint.config.ts` and the like) are deliberately left out.
+- **Added:** `configs` warns about other config sources of the same tool that may take precedence:
+  another file name of the same tool, a `"prettier"` key in `package.json`, or a
+  `GITLEAKS_CONFIG` / `GITLEAKS_CONFIG_TOML` variable. The managed file is still written; the
+  command exits with an error, also with `--check`, and never deletes anything. This is what you
+  will see after the project owner switches to another file name, because the old file stays.
+- **Changed:** a tool this CLI does not know is skipped with a hint to update, the other configs
+  are applied, and the command exits with an error. Before, it stopped and wrote nothing, so a
+  newer server offering a new tool broke `configs` for everyone on an older CLI. A name that does
+  not belong to its tool is still refused, and then nothing is written.
+- **Security:** names and paths received from the server are quoted before they are printed, so
+  control characters cannot reach the terminal, and the types of every entry in the response are
+  checked.
+- Needs a server that provides the chosen file names (hookify.to does). Against 0.4.0 a project
+  that picked a non-default file name makes `configs` stop with `Refusing to write ...`: update to
+  0.5.0 with `npx hookify-cli@latest configs`.
+
 ## 0.4.0
 
 - **Added:** `configs` command. It fetches the tool configs published for your project
