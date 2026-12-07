@@ -1,6 +1,6 @@
 {
   "name": "hookify-cli",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Sync Git hooks from Hookify",
   "license": "MIT",
   "keywords": [

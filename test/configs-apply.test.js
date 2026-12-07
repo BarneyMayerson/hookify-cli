@@ -76,6 +76,26 @@ describe('applyConfigs', () => {
     assert.equal(report.written, false);
   });
 
+  it('leaves a file alone that only differs in trailing newlines', async () => {
+    await writeFile(join(root, 'pint.json'), '{"preset":"psr12"}');
+
+    const [report] = await applyConfigs([pint], options);
+
+    assert.equal(report.kind, 'up-to-date');
+    assert.equal(report.written, false);
+    assert.equal(await readFile(join(root, 'pint.json'), 'utf8'), '{"preset":"psr12"}');
+  });
+
+  it('updates an older revision that differs from it only in trailing newlines', async () => {
+    await writeFile(join(root, 'pint.json'), '{"preset":"laravel"}\n\n\n');
+
+    const [report] = await applyConfigs([pint], options);
+
+    assert.equal(report.kind, 'update');
+    assert.equal(await readFile(join(root, 'pint.json'), 'utf8'), v2);
+    assert.equal(existsSync(options.backupDir), false);
+  });
+
   it('skips a conflicting file without --force', async () => {
     await writeFile(join(root, 'pint.json'), '{"preset":"custom"}\n');
 

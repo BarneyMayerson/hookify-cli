@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1
+
+- Fix: `configs` compared files differently from the server. The server treats content that
+  differs only in line endings or in the number of trailing newlines as identical, but the CLI
+  ignored only `CRLF`, so a local file without a final newline, or with extra ones, counted as
+  changed by hand and was skipped (and an unmodified older revision with such a difference was
+  not updated). Both sides now normalize to LF line endings and exactly one trailing newline
+  before hashing. Blank lines inside the file and trailing spaces still count as changes.
+
 ## 0.5.0
 
 - **Added:** choose the config file name. For tools that read several file names the project owner

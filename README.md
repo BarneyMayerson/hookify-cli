@@ -132,7 +132,7 @@ For every config, the file in your repository is compared with the project's cur
 | An unmodified older revision | Updated. |
 | Anything else (edited by hand, or not from Hookify) | Reported as having local changes and **skipped**. |
 
-The comparison ignores line endings (`LF` or `CRLF`). Nothing is stored locally to track this: the decision is made from the file's content alone, so it works the same for every teammate and in CI.
+The comparison ignores line endings (`LF` or `CRLF`) and the number of trailing newlines. Nothing is stored locally to track this: the decision is made from the file's content alone, so it works the same for every teammate and in CI.
 
 A file edited by hand is skipped, and the command exits with an error:
 

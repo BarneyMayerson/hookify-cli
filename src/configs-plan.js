@@ -62,9 +62,29 @@ export function siblingPaths(tool, path) {
   return (allowedPaths(tool) ?? []).filter((candidate) => candidate !== path);
 }
 
+/**
+ * LF line endings and exactly one trailing newline. Must stay identical to
+ * ConfigCatalog::normalize() on the server: both sides hash this form, so a file that differs
+ * only in line endings or in the number of trailing newlines counts as the same content.
+ * A loop instead of a regex, so a huge file of newlines cannot make it quadratic.
+ *
+ * @param {string} content
+ * @returns {string}
+ */
+export function normalizeContent(content) {
+  const text = content.replaceAll('\r\n', '\n');
+
+  let end = text.length;
+  while (end > 0 && text[end - 1] === '\n') {
+    end -= 1;
+  }
+
+  return `${text.slice(0, end)}\n`;
+}
+
 // Must stay identical to ConfigCatalog::hash() on the server.
 export function hashContent(content) {
-  return createHash('sha256').update(content.replaceAll('\r\n', '\n')).digest('hex');
+  return createHash('sha256').update(normalizeContent(content)).digest('hex');
 }
 
 /**
