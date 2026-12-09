@@ -74,11 +74,19 @@ const ADD_COMMAND = {
 };
 const COMPOSER_PACKAGES = { pint: 'laravel/pint', phpstan: 'phpstan/phpstan' };
 const NODE_PACKAGES = { commitlint: '@commitlint/cli' };
-const SYSTEM_HINTS = { gitleaks: 'https://github.com/gitleaks/gitleaks#installing' };
+const MAGO_INSTALL_URL = 'https://mago.carthage.software/';
+const SYSTEM_HINTS = {
+  gitleaks: 'https://github.com/gitleaks/gitleaks#installing',
+  mago: MAGO_INSTALL_URL,
+};
 
 /** One-line "how to install it" text for a tool found by detectTool(). */
 export function installHint(tool, packageManager = 'npm') {
   if (tool.kind === 'composer') {
+    if (tool.name === 'mago') {
+      return `install/pin Mago with Composer (${MAGO_INSTALL_URL}), then run vendor/bin/mago --version once to download its binary (may require network access or GITHUB_TOKEN)`;
+    }
+
     const pkg = COMPOSER_PACKAGES[tool.name];
     return pkg ? `composer require --dev ${pkg}` : `install ${tool.name} with composer`;
   }
@@ -89,6 +97,10 @@ export function installHint(tool, packageManager = 'npm') {
   }
 
   const url = SYSTEM_HINTS[tool.name];
+  if (tool.name === 'mago') {
+    return `install/pin Mago before committing (${url}); if installed through Composer, run vendor/bin/mago --version once to download its binary (may require network access or GITHUB_TOKEN)`;
+  }
+
   return url ? `install it (${url})` : `install ${tool.name} on your system`;
 }
 

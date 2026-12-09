@@ -61,6 +61,10 @@ describe('detectTool', () => {
     ['npx --no-install oxfmt --check .', { kind: 'node', name: 'oxfmt', path: 'node_modules/.bin/oxfmt' }],
     ['npx --no-install commitlint --edit "$1"', { kind: 'node', name: 'commitlint', path: 'node_modules/.bin/commitlint' }],
     ['gitleaks protect --staged --redact', { kind: 'system', name: 'gitleaks' }],
+    ['mago lint --staged', { kind: 'system', name: 'mago' }],
+    ['mago analyze --staged', { kind: 'system', name: 'mago' }],
+    ['mago fmt --check', { kind: 'system', name: 'mago' }],
+    ['vendor/bin/mago lint --staged', { kind: 'composer', name: 'mago', path: 'vendor/bin/mago' }],
     // A plain npx downloads the tool on demand, so it can never be "missing".
     ['npx prettier --check .', null],
     // Nothing that could be interpolated into the generated shell is accepted.
@@ -96,6 +100,19 @@ describe('installHint', () => {
     assert.match(installHint({ kind: 'system', name: 'gitleaks' }), /gitleaks/);
     assert.equal(installHint({ kind: 'system', name: 'mytool' }), 'install mytool on your system');
   });
+
+  test('Mago guidance recommends installing it first and prewarming Composer binaries', () => {
+    const systemHint = installHint({ kind: 'system', name: 'mago' });
+    const composerHint = installHint({ kind: 'composer', name: 'mago' });
+
+    assert.match(systemHint, /install\/pin Mago before committing/);
+    assert.match(systemHint, /mago\.carthage\.software/);
+    assert.match(systemHint, /vendor\/bin\/mago --version/);
+    assert.match(systemHint, /GITHUB_TOKEN/);
+    assert.match(composerHint, /install\/pin Mago with Composer/);
+    assert.match(composerHint, /vendor\/bin\/mago --version/);
+    assert.match(composerHint, /GITHUB_TOKEN/);
+  });
 });
 
 describe('renderHook structure', () => {
@@ -128,6 +145,13 @@ describe('renderHook structure', () => {
     const script = renderHook('pre-commit', 'Acme', [{ id: 'prettier', run: 'npx prettier --check .' }]);
 
     assert.doesNotMatch(script, /hookify_missing 'prettier'/);
+  });
+
+  test('preflights Mago as a system binary and includes setup guidance', () => {
+    const script = renderHook('pre-commit', 'Acme', [{ id: 'mago-lint', run: 'mago lint --staged' }]);
+
+    assert.match(script, /command -v 'mago' >\/dev\/null 2>&1 \|\| hookify_missing 'mago'/);
+    assert.match(script, /vendor\/bin\/mago --version/);
   });
 
   test('refuses a check id that could break out of the shell quoting', () => {
