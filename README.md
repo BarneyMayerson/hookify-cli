@@ -92,6 +92,29 @@ phpstan failed. Commit aborted.
 
 To skip the hooks for a single commit, use `git commit --no-verify`.
 
+### Checks that need a binary on your `PATH`
+
+Most checks run a tool that belongs to your project (`vendor/bin/pint`, `node_modules/.bin/oxlint`). Two kinds are standalone binaries that you install on the machine: gitleaks and Mago. They are never enabled by default, because on a fresh machine the binary is not there yet, and the dashboard marks them as needing extra setup. The hook looks for the binary before it runs anything, and reports a missing one once, however many checks use it:
+
+```
+✖ mago is not installed
+  Fix: install Mago and pin its version (https://mago.carthage.software/latest/en/guide/installation/); the mago binary must be on your PATH
+  Or disable this check in the Hookify dashboard and run: npx hookify-cli sync
+
+Commit aborted.
+```
+
+Mago comes as three independent checks that share one `mago.toml`:
+
+| Check | Runs | Good to know |
+| --- | --- | --- |
+| `mago-lint` | `mago lint --staged` | Staged files only. What fails the commit is set by `minimum-fail-level` in `mago.toml` (errors by default, so warnings do not block). |
+| `mago-fmt` | `mago fmt --check` | The configured source paths, not only staged files, so an unformatted file that is already in the repository blocks every commit. Without `mago.toml` it checks nothing. |
+| `mago-analyze` | `mago analyze --staged` | Needs a `mago.toml` with source paths, otherwise it reports errors for valid code. |
+
+- Install the binary, pin its version and keep it on your `PATH`. The Composer package (`vendor/bin/mago`) is not enough: it is not on the `PATH`, and its wrapper downloads the binary on its first run, which must not happen in the middle of a commit.
+- Mago's formatter has its own rules, not Pint's. Enable only one of them: code that satisfies one can fail the other, and both only check, they never reformat anything.
+
 ## `configs` — keep shared tool configs in sync
 
 ```bash
@@ -121,7 +144,7 @@ Which tools and file names are supported:
 | Prettier | `.prettierrc.json`, `.prettierrc`, `.prettierrc.yaml`, `.prettierrc.yml`, `.prettierrc.json5`, `.prettierrc.toml` |
 | commitlint | `.commitlintrc.json`, `.commitlintrc`, `.commitlintrc.yaml`, `.commitlintrc.yml` |
 
-When a tool reads several file names, the project owner picks the one your repositories use in the dashboard, and the file is written under that name. Only formats that tools read as data are offered. Configs that are executed as code (`eslint.config.js`, `prettier.config.js`, `commitlint.config.js`, `oxlint.config.ts` and the like) are deliberately not supported: they would run on every developer's machine.
+When a tool reads several file names, the project owner picks the one your repositories use in the dashboard, and the file is written under that name. Only formats that tools read as data are offered. Configs that are executed as code (`eslint.config.js`, `prettier.config.js`, `commitlint.config.js`, `oxlint.config.ts` and the like) are deliberately not supported: they would run on every developer's machine. `mago.toml` is not offered either, although it is plain TOML: it can declare programs for Mago to start (`extension-hosts`), which is the same risk.
 
 For every config, the file in your repository is compared with the project's current revision and with all earlier ones:
 
@@ -273,6 +296,7 @@ Only point `HOOKIFY_API` at a server you trust. The server decides which command
 - **`configs` works on the repository root only** and has no offline cache. It does not run from the generated hooks: run it by hand, or with `--check` in CI. The warning about other config sources is a best effort: it does not read a `"prettier"` key in `package.yaml`, and it sees only the environment it runs in.
 - **`core.hooksPath`.** Hooks are installed into `.git/hooks`. If your repository sets `core.hooksPath` (Husky does), Git ignores that directory and the Hookify hooks will not run until you remove the setting.
 - Hooks are POSIX `sh` scripts. On Windows they run through the `sh` bundled with Git for Windows.
+- **Mago has to be a standalone binary on the `PATH`.** A Composer-only install (`vendor/bin/mago`) is not found by the hook.
 
 ## Security notes
 
@@ -288,6 +312,7 @@ Only point `HOOKIFY_API` at a server you trust. The server decides which command
 - Node.js ≥ 20
 - Git
 - A [Hookify](https://hookify.to) account and project
+- gitleaks or Mago on your `PATH`, only if you enable those checks
 
 ## Contributing
 

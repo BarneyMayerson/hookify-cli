@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0
+ 
+- **Added:** support for the three Mago checks (`mago lint --staged`, `mago fmt --check`,
+  `mago analyze --staged`). The hook looks for the `mago` binary on the `PATH` before it runs
+  anything, and the install hint says to install Mago, pin its version and keep it on the `PATH`.
+  A Composer-only install (`vendor/bin/mago`) is not enough, and the Composer wrapper downloads
+  the binary on its first run, which must not happen inside a commit.
+- **Fixed:** when several checks share one tool, a missing tool is now reported once. With the
+  three Mago checks enabled and no `mago` installed, the same message used to be printed three
+  times.
+
 ## 0.5.1
 
 - Fix: `configs` compared files differently from the server. The server treats content that

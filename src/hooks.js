@@ -74,7 +74,7 @@ const ADD_COMMAND = {
 };
 const COMPOSER_PACKAGES = { pint: 'laravel/pint', phpstan: 'phpstan/phpstan' };
 const NODE_PACKAGES = { commitlint: '@commitlint/cli' };
-const MAGO_INSTALL_URL = 'https://mago.carthage.software/';
+const MAGO_INSTALL_URL = 'https://mago.carthage.software/latest/en/guide/installation/';
 const SYSTEM_HINTS = {
   gitleaks: 'https://github.com/gitleaks/gitleaks#installing',
   mago: MAGO_INSTALL_URL,
@@ -83,10 +83,6 @@ const SYSTEM_HINTS = {
 /** One-line "how to install it" text for a tool found by detectTool(). */
 export function installHint(tool, packageManager = 'npm') {
   if (tool.kind === 'composer') {
-    if (tool.name === 'mago') {
-      return `install/pin Mago with Composer (${MAGO_INSTALL_URL}), then run vendor/bin/mago --version once to download its binary (may require network access or GITHUB_TOKEN)`;
-    }
-
     const pkg = COMPOSER_PACKAGES[tool.name];
     return pkg ? `composer require --dev ${pkg}` : `install ${tool.name} with composer`;
   }
@@ -98,7 +94,9 @@ export function installHint(tool, packageManager = 'npm') {
 
   const url = SYSTEM_HINTS[tool.name];
   if (tool.name === 'mago') {
-    return `install/pin Mago before committing (${url}); if installed through Composer, run vendor/bin/mago --version once to download its binary (may require network access or GITHUB_TOKEN)`;
+    // The checks run `mago` from the PATH. vendor/bin/mago is not on it, and the Composer wrapper
+    // downloads the binary on its first run, which must not happen inside a commit.
+    return `install Mago and pin its version (${url}); the mago binary must be on your PATH`;
   }
 
   return url ? `install it (${url})` : `install ${tool.name} on your system`;
@@ -130,10 +128,16 @@ export function renderHook(hookName, projectName, checks, { packageManager = 'np
     lines.push(`hookify_check_${i}() {`, `  ${check.run}`, '}', '');
   });
 
-  // Pre-flight: report every missing tool at once, before running anything.
+  // Pre-flight: report every missing tool at once, before running anything. Checks can share a
+  // tool (the three Mago checks do), and a missing tool is reported once, not once per check.
+  const preflighted = new Set();
   for (const check of checks) {
     const tool = detectTool(check.run);
     if (!tool) continue;
+
+    const key = `${tool.kind}:${tool.name}`;
+    if (preflighted.has(key)) continue;
+    preflighted.add(key);
 
     // Yarn Plug'n'Play has no node_modules, so a missing .bin proves nothing there.
     const test =
